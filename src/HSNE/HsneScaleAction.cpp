@@ -13,8 +13,6 @@
 
 #include <util/Serialization.h>
 
-#include <PointData/InfoAction.h>
-
 #include <algorithm>
 #include <iostream>
 #include <limits>
@@ -332,7 +330,6 @@ void HsneScaleAction::refine()
 
         // Handle data hierarchy item
         refineEmbedding->getDataHierarchyItem().select(true);
-        refineEmbedding->_infoAction->collapse();
 
         // Handle tasks
         auto& datasetTask = refineEmbedding->getTask();
@@ -478,7 +475,6 @@ void HsneScaleAction::fromVariantMap(const QVariantMap& variantMap)
         refinedScaledAction->fromParentVariantMap(refinedEmbeddingMap);
 
         refineEmbedding->addAction(*refinedScaledAction);
-        refineEmbedding->_infoAction->collapse();
     }
     assert(_refineEmbeddings.size() == _refinedScaledActions.size());
 

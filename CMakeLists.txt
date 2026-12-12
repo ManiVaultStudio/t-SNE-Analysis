@@ -64,8 +64,14 @@ if (MV_SNE_USE_ARTIFACTORY_LIBS)
         include("${cmakesupport_SOURCE_DIR}/CMakeSupport/InstallArtifactoryPackage.cmake")
 
         install_artifactory_package(HDILib ${HDILib_VERSION} biovault TRUE) 
+
+        # Map v145 to the latest compatible Artifactory compiler version (v143).
+        if(MSVC AND MSVC_TOOLSET_VERSION EQUAL 145)
+            set(MSVC_145_VERSION 17)
+        endif()
         install_artifactory_package(flann ${flann_VERSION} lkeb TRUE)
         install_artifactory_package(lz4 ${lz4_VERSION} lkeb TRUE)
+        unset(MSVC_145_VERSION)
 
     endif()
 

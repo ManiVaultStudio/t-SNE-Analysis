@@ -3,7 +3,6 @@
 #include "TsneSettingsAction.h"
 
 #include <PointData/DimensionsPickerAction.h>
-#include <PointData/InfoAction.h>
 #include <PointData/PointData.h>
 
 #include <event/Event.h>
@@ -73,7 +72,6 @@ void TsneAnalysisPlugin::init()
 
     // Manage UI elements attached to output data set
     outputDataset->getDataHierarchyItem().select(true);
-    outputDataset->_infoAction->collapse();
 
     outputDataset->addAction(_tsneSettingsAction->getGeneralTsneSettingsAction());
     outputDataset->addAction(_tsneSettingsAction->getInitalEmbeddingSettingsAction());
@@ -393,14 +391,6 @@ PluginTriggerActions TsneAnalysisPluginFactory::getPluginTriggerActions(const mv
             auto pluginTriggerAction = new PluginTriggerAction(const_cast<TsneAnalysisPluginFactory*>(this), this, "TSNE", "Perform TSNE analysis on selected datasets", icon(), [this, getPluginInstance, datasets](PluginTriggerAction& pluginTriggerAction) -> void {
                 for (const auto& dataset : datasets)
                     getPluginInstance(dataset);
-            });
-
-            pluginTriggerActions << pluginTriggerAction;
-        }
-
-        if (datasets.count() >= 2) {
-            auto pluginTriggerAction = new PluginTriggerAction(const_cast<TsneAnalysisPluginFactory*>(this), this, "Group/TSNE", "Group datasets and perform TSNE analysis on it", icon(), [this, getPluginInstance, datasets](PluginTriggerAction& pluginTriggerAction) -> void {
-                getPluginInstance(mv::data().groupDatasets(datasets));
             });
 
             pluginTriggerActions << pluginTriggerAction;
