@@ -9,12 +9,18 @@
 #include "OffscreenBuffer.h"
 
 #include <cassert>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <queue>
+#include <stdexcept>
 #include <vector>
 
 #include <QCoreApplication>
 #include <QDebug>
 
 #include "hdi/utils/scoped_timers.h"
+#include "hdi/utils/math_utils.h"
 
 using namespace mv;
 
@@ -24,7 +30,6 @@ TsneWorker::TsneWorker(TsneParameters tsneParameters) :
     _knnParameters(),
     _numPoints(0),
     _numDimensions(0),
-    _data(),
     _probabilityDistribution(),
     _hasProbabilityDistribution(false),
     _GPGPU_tSNE(),
@@ -40,32 +45,15 @@ TsneWorker::TsneWorker(TsneParameters tsneParameters) :
     _offscreenBuffer = new OffscreenBuffer();
 }
 
-TsneWorker::TsneWorker(TsneParameters tsneParameters, KnnParameters knnParameters, const std::vector<float>& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding) :
-    TsneWorker(tsneParameters)
-{
-    assert(numDimensions > 0);
-
-    _knnParameters = knnParameters;
-    _numPoints     = data.size() / numDimensions;
-    _numDimensions = numDimensions;
-    _data          = data;
-    _embedding     = { static_cast<uint32_t>(_tsneParameters.getNumDimensionsOutput()), _numPoints };
-
-    if (initEmbedding)
-        setInitEmbedding(*initEmbedding);
-}
-
-TsneWorker::TsneWorker(TsneParameters parameters, KnnParameters knnParameters, std::vector<float>&& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding) :
+TsneWorker::TsneWorker(TsneParameters parameters, KnnParameters knnParameters, plugin_point_streaming::StreamedPointData data, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding) :
     TsneWorker(parameters)
 {
-    assert(numDimensions > 0);
-
     _knnParameters = knnParameters;
-    _numPoints     = data.size() / numDimensions;
-    _numDimensions = numDimensions;
-    _data          = std::move(data);
-    _embedding     = { static_cast<uint32_t>(_tsneParameters.getNumDimensionsOutput()), _numPoints };
-
+    _numPoints = static_cast<uint32_t>(data.numPoints);
+    _numDimensions = static_cast<uint32_t>(data.dimensions.size());
+    _streamedData = std::move(data);
+    _hasProbabilityDistribution = false;
+    _embedding = { static_cast<uint32_t>(_tsneParameters.getNumDimensionsOutput()), _numPoints };
     if (initEmbedding)
         setInitEmbedding(*initEmbedding);
 }
@@ -193,29 +181,151 @@ hdi::dr::HDJointProbabilityGenerator<float>::Parameters TsneWorker::probGenParam
 
 void TsneWorker::computeSimilarities()
 {
-    assert(_data.size() == _numDimensions * _numPoints);
-
-    _tasks->getComputingSimilaritiesTask().setRunning();
-
-    double t = 0.0;
-    {
-        hdi::utils::ScopedTimer<double> timer(t);
+    if (_streamedData.visitRange) {
+        _tasks->getComputingSimilaritiesTask().setRunning();
+        const auto params = probGenParameters();
+        if (_numPoints == 0 || _numDimensions == 0 || _numPoints > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("t-SNE streamed input has an unsupported point or dimension count");
+        const size_t neighborCount = static_cast<size_t>(params._perplexity) * params._perplexity_multiplier;
+        const size_t nn = neighborCount + 1;
+        if (_numPoints <= neighborCount)
+            throw std::runtime_error("t-SNE requires more points than the requested perplexity neighbor count");
 
         _probabilityDistribution.clear();
         _probabilityDistribution.resize(_numPoints);
-        qDebug() << "Sparse matrix allocated.";
 
-        hdi::dr::HDJointProbabilityGenerator<float> probabilityGenerator;
+        for (uint32_t query = 0; query < _numPoints; ++query) {
+            if (_shouldStop) {
+                _tasks->getComputingSimilaritiesTask().setAborted();
+                return;
+            }
+            std::vector<float> queryValues(_numDimensions);
+            for (size_t dimension = 0; dimension < _numDimensions; ++dimension) {
+                size_t received = 0;
+                _streamedData.visitRange(query, 1, _streamedData.dimensions[dimension], 1, [&](const PointDataAccessView& view) {
+                    if (view.columns != 1 || received + view.rows > 1)
+                        throw std::runtime_error("Point-data query visitor returned an invalid shape");
+                    for (uint64_t row = 0; row < view.rows; ++row)
+                        queryValues[dimension] = plugin_point_streaming::readValue(view, row);
+                    received += view.rows;
+                });
+                if (received != 1)
+                    throw std::runtime_error("Point-data query visitor returned an unexpected row count");
+            }
 
-        qDebug() << "Computing high dimensional probability distributions: Num dims: " << _numDimensions << " Num data points: " << _numPoints;
-        probabilityGenerator.computeJointProbabilityDistribution(_data.data(), _numDimensions, _numPoints, _probabilityDistribution, probGenParameters());         // The _probabilityDistribution is symmetrized here.
+            std::vector<double> accumulated(_numPoints, 0.0);
+            const auto metric = _knnParameters.getKnnDistanceMetric();
+            const bool usesDotProducts = metric == hdi::dr::KNN_METRIC_COSINE ||
+                metric == hdi::dr::KNN_METRIC_INNER_PRODUCT || metric == hdi::dr::KNN_METRIC_DOT;
+            std::vector<double> dotProducts;
+            std::vector<double> candidateNorms;
+            if (usesDotProducts) {
+                dotProducts.assign(_numPoints, 0.0);
+                candidateNorms.assign(_numPoints, 0.0);
+            }
+            double queryNorm = 0.0;
+            for (size_t dimension = 0; dimension < _numDimensions; ++dimension) {
+                const double queryValue = queryValues[dimension];
+                queryNorm += queryValue * queryValue;
+                size_t received = 0;
+                _streamedData.visitRange(0, _numPoints, _streamedData.dimensions[dimension], 1, [&](const PointDataAccessView& view) {
+                    if (view.columns != 1 || received + view.rows > _numPoints)
+                        throw std::runtime_error("Point-data scan visitor returned an invalid shape");
+                    for (uint64_t row = 0; row < view.rows; ++row) {
+                        const double value = plugin_point_streaming::readValue(view, row);
+                        const double delta = value - queryValue;
+                        switch (metric) {
+                        case hdi::dr::KNN_METRIC_EUCLIDEAN: accumulated[received + row] += delta * delta; break;
+                        case hdi::dr::KNN_METRIC_MANHATTAN: accumulated[received + row] += std::abs(delta); break;
+                        case hdi::dr::KNN_METRIC_HAMMING: accumulated[received + row] += value != queryValue; break;
+                        case hdi::dr::KNN_METRIC_COSINE:
+                        case hdi::dr::KNN_METRIC_INNER_PRODUCT:
+                        case hdi::dr::KNN_METRIC_DOT:
+                            dotProducts[received + row] += value * queryValue;
+                            candidateNorms[received + row] += value * value;
+                            break;
+                        default: throw std::runtime_error("Unsupported t-SNE distance metric");
+                        }
+                    }
+                    received += view.rows;
+                });
+                if (received != _numPoints)
+                    throw std::runtime_error("Point-data scan visitor returned an unexpected row count");
+            }
+
+            if (metric == hdi::dr::KNN_METRIC_COSINE) {
+                for (uint32_t point = 0; point < _numPoints; ++point) {
+                    const double denominator = std::sqrt(queryNorm * candidateNorms[point]);
+                    accumulated[point] = denominator == 0.0
+                        ? (queryNorm == 0.0 && candidateNorms[point] == 0.0 ? 0.0 : 1.0)
+                        : 1.0 - std::clamp(dotProducts[point] / denominator, -1.0, 1.0);
+                }
+            } else if (metric == hdi::dr::KNN_METRIC_INNER_PRODUCT || metric == hdi::dr::KNN_METRIC_DOT) {
+                double minimum = 0.0;
+                for (uint32_t point = 0; point < _numPoints; ++point)
+                    minimum = std::min(minimum, -dotProducts[point]);
+                for (uint32_t point = 0; point < _numPoints; ++point)
+                    accumulated[point] = -dotProducts[point] - minimum;
+            }
+
+            std::priority_queue<std::pair<double, uint32_t>> nearestHeap;
+            for (uint32_t point = 0; point < _numPoints; ++point) {
+                if (point == query)
+                    continue;
+                const std::pair<double, uint32_t> candidate{ accumulated[point], point };
+                if (nearestHeap.size() < neighborCount)
+                    nearestHeap.push(candidate);
+                else if (candidate < nearestHeap.top()) {
+                    nearestHeap.pop();
+                    nearestHeap.push(candidate);
+                }
+            }
+            std::vector<std::pair<double, uint32_t>> nearest;
+            nearest.reserve(neighborCount);
+            while (!nearestHeap.empty()) {
+                nearest.push_back(nearestHeap.top());
+                nearestHeap.pop();
+            }
+            const auto order = [](const auto& lhs, const auto& rhs) {
+                return lhs.first < rhs.first || (lhs.first == rhs.first && lhs.second < rhs.second);
+            };
+            std::sort(nearest.begin(), nearest.end(), order);
+
+            std::vector<float> distances(nn, 0.0f);
+            std::vector<int> indices(nn, -1);
+            indices[0] = static_cast<int>(query);
+            for (size_t i = 0; i < neighborCount; ++i) {
+                distances[i + 1] = static_cast<float>(nearest[i].first);
+                indices[i + 1] = static_cast<int>(nearest[i].second);
+            }
+            std::vector<float> probabilities(nn, 0.0f);
+            hdi::utils::computeGaussianDistributionWithFixedPerplexity<std::vector<float>>(
+                distances.cbegin(), distances.cend(), probabilities.begin(), probabilities.end(),
+                params._perplexity, 200, 1e-5, 0);
+            for (size_t i = 1; i < nn; ++i)
+                _probabilityDistribution[query][static_cast<uint32_t>(indices[i])] = probabilities[i];
+        }
+
+        for (uint32_t row = 0; row < _numPoints; ++row) {
+            for (const auto& entry : _probabilityDistribution[row]) {
+                const uint32_t column = entry.first;
+                if (row == column)
+                    continue;
+                const auto reverse = _probabilityDistribution[column].find(row);
+                if (row > column && reverse != _probabilityDistribution[column].end())
+                    continue;
+                const float pForward = entry.second;
+                const float pReverse = reverse == _probabilityDistribution[column].end() ? 0.0f : reverse->second;
+                const float symmetric = (pForward + pReverse) * 0.5f;
+                _probabilityDistribution[row][column] = symmetric;
+                _probabilityDistribution[column][row] = symmetric;
+            }
+        }
+
+        _tasks->getComputingSimilaritiesTask().setFinished();
+        return;
     }
-    
-    qDebug() << "================================================================================";
-    qDebug() << "tSNE: Computed probability distribution: " << t / 1000 << " seconds";
-    qDebug() << "--------------------------------------------------------------------------------";
-
-    _tasks->getComputingSimilaritiesTask().setFinished();
+    throw std::runtime_error("t-SNE input must use the streamed point-data API");
 }
 
 void TsneWorker::computeGradientDescent(uint32_t iterations)
@@ -378,10 +488,17 @@ void TsneWorker::compute()
     {
         hdi::utils::ScopedTimer<double> timer(t);
 
-        if (!_hasProbabilityDistribution)
-            computeSimilarities();
+        try {
+            if (!_hasProbabilityDistribution)
+                computeSimilarities();
 
-        computeGradientDescent(_tsneParameters.getNumIterations());
+            computeGradientDescent(_tsneParameters.getNumIterations());
+        } catch (const std::exception& error) {
+            qWarning() << "t-SNE computation failed:" << error.what();
+            if (_tasks)
+                _tasks->getComputingSimilaritiesTask().setAborted();
+            _shouldStop = true;
+        }
     }
  
     qDebug() << "t-SNE total compute time: " << t / 1000 << " seconds.";
@@ -467,21 +584,10 @@ void TsneAnalysis::startComputation(TsneParameters parameters, std::vector<hdi::
     startComputation();
 }
 
-void TsneAnalysis::startComputation(TsneParameters parameters, KnnParameters knnParameters, const std::vector<float>& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding)
+void TsneAnalysis::startComputation(TsneParameters parameters, KnnParameters knnParameters, plugin_point_streaming::StreamedPointData data, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding)
 {
     deleteWorker();
-
-    _tsneWorker = new TsneWorker(parameters, knnParameters, data, numDimensions, initEmbedding);
-    
-    startComputation();
-}
-
-void TsneAnalysis::startComputation(TsneParameters parameters, KnnParameters knnParameters, std::vector<float>&& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding)
-{
-    deleteWorker();
-
-    _tsneWorker = new TsneWorker(parameters, knnParameters, std::move(data), numDimensions, initEmbedding);
-    
+    _tsneWorker = new TsneWorker(parameters, knnParameters, std::move(data), initEmbedding);
     startComputation();
 }
 

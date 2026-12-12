@@ -1,6 +1,9 @@
 #include "InitTsneSettings.h"
 
 #include "TsneSettingsAction.h"
+#include "../Common/StreamedPointData.h"
+
+#include <PointData/PointData.h>
 
 #include <cmath>
 #include <numeric>
@@ -152,7 +155,17 @@ std::vector<float> InitTsneSettings::getInitEmbedding(size_t numPoints)
 
         qDebug() << "Initialize t-SNE embedding with " << initData->getGuiName() << " using dimensions " << xDim << " and " << yDim;
 
-        initData->populateDataForDimensions(initPositions, std::vector<int32_t>{ xDim , yDim });
+        for (const auto& [dimension, outputDimension] : { std::pair{xDim, 0}, std::pair{yDim, 1} }) {
+            size_t outputRow = 0;
+            initData->visitColumns(dimension, 1, [&](const PointDataAccessView& view) {
+                if (view.columns != 1 || outputRow + view.rows > numPoints)
+                    throw std::runtime_error("Initial embedding point-data visitor returned an invalid shape");
+                for (uint64_t row = 0; row < view.rows; ++row)
+                    initPositions[outputRow++ * 2 + outputDimension] = plugin_point_streaming::readValue(view, row);
+            });
+            if (outputRow != numPoints)
+                throw std::runtime_error("Initial embedding point-data visitor returned an unexpected row count");
+        }
     }
 
     if (_rescaleInitAction.isChecked())

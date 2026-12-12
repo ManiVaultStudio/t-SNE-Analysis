@@ -20,6 +20,8 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 
 Q_PLUGIN_METADATA(IID "studio.manivault.TsneAnalysisPlugin")
 
@@ -190,22 +192,19 @@ void TsneAnalysisPlugin::startComputation()
 
     auto inputPoints = getInputDataset<Points>();
 
-    // Create list of data from the enabled dimensions
-    std::vector<float> data;
-    std::vector<unsigned int> indices;
-
-    // Extract the enabled dimensions from the data
+    // Keep only the selected dimensions; the worker reads point ranges on demand.
+    plugin_point_streaming::StreamedPointData streamedData;
     std::vector<bool> enabledDimensions = getInputDataset<Points>()->getDimensionsPickerAction().getEnabledDimensions();
-
-    const auto numEnabledDimensions = std::count_if(enabledDimensions.begin(), enabledDimensions.end(), [](bool b) { return b; });
-    const auto numPoints = inputPoints->isFull() ? inputPoints->getNumPoints() : inputPoints->indices.size();
-    data.resize(numPoints * numEnabledDimensions);
-
-    for (int i = 0; i < inputPoints->getNumDimensions(); i++)
+    streamedData.numPoints = inputPoints->isFull() ? inputPoints->getNumPoints() : inputPoints->indices.size();
+    if (streamedData.numPoints > std::numeric_limits<uint32_t>::max())
+        throw std::runtime_error("t-SNE supports at most uint32 point counts");
+    for (uint32_t i = 0; i < inputPoints->getNumDimensions(); i++)
         if (enabledDimensions[i])
-            indices.push_back(i);
-
-    inputPoints->populateDataForDimensions<std::vector<float>, std::vector<unsigned int>>(data, indices);
+            streamedData.dimensions.push_back(i);
+    streamedData.visitRange = [inputPoints](uint64_t firstRow, uint64_t rowCount, uint64_t firstColumn, uint64_t columnCount, const PointDataAccessVisitor& visitor) {
+        inputPoints->visitRange(firstRow, rowCount, firstColumn, columnCount, visitor);
+    };
+    const auto numPoints = static_cast<uint32_t>(streamedData.numPoints);
 
     _tsneSettingsAction->getGeneralTsneSettingsAction().getNumberOfComputedIterationsAction().setValue(0);
     _tsneSettingsAction->getComputationAction().getRunningAction().setChecked(true);
@@ -215,7 +214,7 @@ void TsneAnalysisPlugin::startComputation()
 
     _dataPreparationTask.setFinished();
 
-    _tsneAnalysis.startComputation(_tsneSettingsAction->getTsneParameters(), _tsneSettingsAction->getKnnParameters(), std::move(data), numEnabledDimensions, &initEmbedding);
+    _tsneAnalysis.startComputation(_tsneSettingsAction->getTsneParameters(), _tsneSettingsAction->getKnnParameters(), std::move(streamedData), &initEmbedding);
 }
 
 void TsneAnalysisPlugin::reinitializeComputation()
@@ -257,7 +256,17 @@ void TsneAnalysisPlugin::continueComputation()
 
         std::vector<float> currentEmbeddingPositions;
         currentEmbeddingPositions.resize(2ull * currentEmbedding->getNumPoints());
-        currentEmbedding->populateDataForDimensions<std::vector<float>, std::vector<unsigned int>>(currentEmbeddingPositions, { 0, 1 });
+        for (uint64_t dimension = 0; dimension < 2; ++dimension) {
+            size_t outputRow = 0;
+            currentEmbedding->visitColumns(dimension, 1, [&](const PointDataAccessView& view) {
+                if (view.columns != 1 || outputRow + view.rows > currentEmbedding->getNumPoints())
+                    throw std::runtime_error("Embedding point-data visitor returned an invalid shape");
+                for (uint64_t row = 0; row < view.rows; ++row)
+                    currentEmbeddingPositions[outputRow++ * 2 + dimension] = plugin_point_streaming::readValue(view, row);
+            });
+            if (outputRow != currentEmbedding->getNumPoints())
+                throw std::runtime_error("Embedding point-data visitor returned an unexpected row count");
+        }
 
         _tsneAnalysis.startComputation(_tsneSettingsAction->getTsneParameters(), std::move(_probDistMatrix), currentEmbedding->getNumPoints(), &currentEmbeddingPositions, _tsneSettingsAction->getGeneralTsneSettingsAction().getNumberOfComputedIterationsAction().getValue());
     }

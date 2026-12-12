@@ -2,6 +2,7 @@
 
 #include "HsneParameters.h"
 #include "KnnParameters.h"
+#include "../Common/StreamedPointData.h"
 
 #include "DataHierarchyItem.h"
 #include "ImageData/Images.h"
@@ -10,6 +11,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 #include "json/nlohmann/json.hpp"
 
@@ -226,7 +228,17 @@ void HsneHierarchy::initialize()
         for (int i = 0; i < _inputData->getNumDimensions(); i++)
             if (_enabledDimensions[i]) dimensionIndices.push_back(i);
 
-        _inputData->populateDataForDimensions<std::vector<float>, std::vector<unsigned int>>(data, dimensionIndices);
+        for (size_t column = 0; column < dimensionIndices.size(); ++column) {
+            size_t outputRow = 0;
+            _inputData->visitColumns(dimensionIndices[column], 1, [&](const PointDataAccessView& view) {
+                if (view.columns != 1 || outputRow > _numPoints || view.rows > _numPoints - outputRow)
+                    throw std::runtime_error("HSNE point-data visitor returned an invalid shape");
+                for (uint64_t row = 0; row < view.rows; ++row)
+                    data[outputRow++ * dimensionIndices.size() + column] = plugin_point_streaming::readValue(view, row);
+            });
+            if (outputRow != _numPoints)
+                throw std::runtime_error("HSNE point-data visitor returned an unexpected row count");
+        }
 
         // Initialize HSNE with the input data and the given parameters
         _hsne->initialize((Hsne::scalar_type*)data.data(), _numPoints, _params);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KnnParameters.h"
+#include "StreamedPointData.h"
 #include "TsneData.h"
 #include "TsneParameters.h"
 
@@ -14,6 +15,7 @@
 #include <QThread>
 
 #include <optional>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,10 +51,8 @@ private:
     // default construction is inaccessible to outsiders
     TsneWorker(TsneParameters tsneParameters);
 public:
-    // The tsne object will compute knn and a probablility distribution before starting the embedding 
-    TsneWorker(TsneParameters tsneParameters, KnnParameters knnParameters, const std::vector<float>& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
-    // The tsne object will compute knn and a probablility distribution before starting the embedding, moving the input data
-    TsneWorker(TsneParameters tsneParameters, KnnParameters knnParameters, std::vector<float>&& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
+    // The t-SNE worker computes exact nearest neighbors by repeatedly visiting bounded input ranges.
+    TsneWorker(TsneParameters tsneParameters, KnnParameters knnParameters, plugin_point_streaming::StreamedPointData data, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
     // The tsne object expects a probDist that is not symmetrized, no knn are computed
     TsneWorker(TsneParameters tsneParameters, const std::vector<hdi::data::MapMemEff<uint32_t, float>>& probDist, uint32_t numPoints, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
     // The tsne object expects a probDist that is not symmetrized, no knn are computed, moving the probDist
@@ -99,7 +99,7 @@ private:
     int                                     _currentIteration;              /** Current iteration in the embedding / gradient descent process */
     uint32_t                                _numPoints;                     /** Data variable */
     uint32_t                                _numDimensions;                 /** Data variable */
-    std::vector<float>                      _data;                          /** High-dimensional input data */
+    plugin_point_streaming::StreamedPointData _streamedData;                /** Bounded-memory point source for exact neighbor search */
     ProbDistMatrix                          _probabilityDistribution;       /** High-dimensional probability distribution encoding point similarities */
     bool                                    _hasProbabilityDistribution;    /** Check if the worker was initialized with a probability distribution or data */
     GradientDescentGPU                       _GPGPU_tSNE;                   /** GPGPU t-SNE gradient descent implementation */
@@ -127,10 +127,7 @@ public: // Interactions
     void startComputation(TsneParameters parameters, const std::vector<hdi::data::MapMemEff<uint32_t, float>>& probDist, uint32_t numPoints, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding = nullptr, int iterations = -1);
     // Compute embedding based on pre-computed similarites, moves the input probDist
     void startComputation(TsneParameters parameters, std::vector<hdi::data::MapMemEff<uint32_t, float>>&& probDist, uint32_t numPoints, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding = nullptr, int iterations = -1);
-    // Compute similarities (aknn search) and embedding
-    void startComputation(TsneParameters parameters, KnnParameters knnParameters, const std::vector<float>& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding = nullptr);
-    // Compute similarities (aknn search) and embedding, moves the input data
-    void startComputation(TsneParameters parameters, KnnParameters knnParameters, std::vector<float>&& data, uint32_t numDimensions, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding = nullptr);
+    void startComputation(TsneParameters parameters, KnnParameters knnParameters, plugin_point_streaming::StreamedPointData data, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding = nullptr);
     
     void continueComputation(int previousIterations);
     void stopComputation();

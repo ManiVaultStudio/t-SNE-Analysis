@@ -27,22 +27,12 @@ GeneralTsneSettingsAction::GeneralTsneSettingsAction(TsneSettingsAction& tsneSet
     _perplexityAction.setDefaultWidgetFlags(IntegralAction::SpinBox | IntegralAction::Slider);
 
     _knnAlgorithmAction.initialize(QStringList({ "FLANN", "HNSW", "ANNOY" }), "HNSW");
+    _knnAlgorithmAction.setToolTip("Streaming t-SNE uses exhaustive neighbor search; approximate index selection does not apply.");
     _distanceMetricAction.initialize(QStringList({ "Euclidean", "Cosine", "Inner Product", "Manhattan", "Hamming", "Dot" }), "Euclidean");
     _perplexityAction.initialize(2, 50, 30);
 
     _reinitAction.setToolTip("Instead of recomputing knn, simply re-initialize t-SNE embedding and recompute gradient descent.");
     _saveProbDistAction.setToolTip("When saving the t-SNE analysis with your project, you can compute additional iterations without recomputing similarities from scratch.");
-
-    const auto updateKnnAlgorithm = [this]() -> void {
-        if (_knnAlgorithmAction.getCurrentText() == "FLANN")
-            _tsneSettingsAction.getKnnParameters().setKnnAlgorithm(hdi::dr::knn_library::KNN_FLANN);
-
-        if (_knnAlgorithmAction.getCurrentText() == "HNSW")
-            _tsneSettingsAction.getKnnParameters().setKnnAlgorithm(hdi::dr::knn_library::KNN_HNSW);
-
-        if (_knnAlgorithmAction.getCurrentText() == "ANNOY")
-            _tsneSettingsAction.getKnnParameters().setKnnAlgorithm(hdi::dr::knn_library::KNN_ANNOY);
-    };
 
     const auto updateDistanceMetric = [this]() -> void {
         if (_distanceMetricAction.getCurrentText() == "Euclidean")
@@ -99,7 +89,7 @@ GeneralTsneSettingsAction::GeneralTsneSettingsAction(TsneSettingsAction& tsneSet
     const auto updateReadOnly = [this]() -> void {
         const auto enable = !isReadOnly();
 
-        _knnAlgorithmAction.setEnabled(enable);
+        _knnAlgorithmAction.setEnabled(false);
         _distanceMetricAction.setEnabled(enable);
         _computationAction.getNumIterationsAction().setEnabled(enable);
         _perplexityAction.setEnabled(enable);
@@ -107,10 +97,6 @@ GeneralTsneSettingsAction::GeneralTsneSettingsAction(TsneSettingsAction& tsneSet
         _reinitAction.setEnabled(enable);
         _saveProbDistAction.setEnabled(enable);
     };
-
-    connect(&_knnAlgorithmAction, &OptionAction::currentIndexChanged, this, [this, updateKnnAlgorithm](const std::int32_t& currentIndex) {
-        updateKnnAlgorithm();
-    });
 
     connect(&_distanceMetricAction, &OptionAction::currentIndexChanged, this, [this, updateDistanceMetric](const std::int32_t& currentIndex) {
         updateDistanceMetric();
@@ -137,7 +123,6 @@ GeneralTsneSettingsAction::GeneralTsneSettingsAction(TsneSettingsAction& tsneSet
         updateReadOnly();
     });
 
-    updateKnnAlgorithm();
     updateDistanceMetric();
     updateNumIterations();
     updatePerplexity();
@@ -153,6 +138,7 @@ void GeneralTsneSettingsAction::fromVariantMap(const QVariantMap& variantMap)
     GroupAction::fromVariantMap(variantMap);
 
     _knnAlgorithmAction.fromParentVariantMap(variantMap);
+    _knnAlgorithmAction.setEnabled(false);
     _distanceMetricAction.fromParentVariantMap(variantMap);
     _perplexityAction.fromParentVariantMap(variantMap);
     _computationAction.fromParentVariantMap(variantMap);
