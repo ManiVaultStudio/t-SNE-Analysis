@@ -207,6 +207,9 @@ void TsneWorker::computeSimilarities()
         const auto totalBlocks = 4 * blocksPerPass;
         std::size_t loadedBlocks = 0;
         auto loadBlock = [this, &loadedBlocks, totalBlocks](const std::size_t firstRow, const std::size_t rowCount, float* output) {
+            if (_shouldStop)
+                throw std::runtime_error("t-SNE computation cancelled");
+
             _streamedData.loadBlock(firstRow, rowCount, output);
             ++loadedBlocks;
             const auto fraction = static_cast<float>(loadedBlocks) / static_cast<float>(totalBlocks);
@@ -426,10 +429,12 @@ void TsneWorker::compute()
 
             computeGradientDescent(_tsneParameters.getNumIterations());
         } catch (const std::exception& error) {
-            qWarning() << "t-SNE computation failed:" << error.what();
+            if (!_shouldStop)
+                qWarning() << "t-SNE computation failed:" << error.what();
             if (_tasks && computingSimilarities)
                 _tasks->getComputingSimilaritiesTask().setAborted();
-            _parentTask->setProgressDescription(QString::fromUtf8(error.what()));
+            if (!_shouldStop)
+                _parentTask->setProgressDescription(QString::fromUtf8(error.what()));
             _shouldStop = true;
         }
     }

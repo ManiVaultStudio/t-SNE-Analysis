@@ -222,6 +222,12 @@ void HsneHierarchy::initialize()
         if (_pcaDimensions < 2)
             throw std::invalid_argument("HSNE PCA dimensions must be at least 2");
 
+        const auto abortRequested = [this]() {
+            return _parentTask && (_parentTask->isAboutToBeAborted() || _parentTask->isAborting() || _parentTask->isAborted());
+        };
+        if (abortRequested())
+            throw std::runtime_error("HSNE initialization cancelled");
+
         // Check if HSNE data can be loaded from cache; otherwise compute the hierarchy.
         const bool hsneLoadedFromCache = loadCache(_params, log);
         if (!hsneLoadedFromCache) {
@@ -244,8 +250,11 @@ void HsneHierarchy::initialize()
         constexpr std::size_t maxBlockValues = 4U * 1024U * 1024U;
         const auto pcaBlockRows = std::min<std::size_t>(512, std::max<std::size_t>(1, maxBlockValues / dimensionIndices.size()));
         const auto pcaBlocksPerPass = (static_cast<std::size_t>(_numPoints) + pcaBlockRows - 1) / pcaBlockRows;
-        auto loadBlock = [this, &dimensionIndices, pcaBlocksPerPass, loadedBlocks = std::size_t{0}, block = std::vector<float>{}](
+        auto loadBlock = [this, &dimensionIndices, &abortRequested, pcaBlocksPerPass, loadedBlocks = std::size_t{0}, block = std::vector<float>{}](
             const std::size_t firstRow, const std::size_t rowCount, float* output) mutable {
+            if (abortRequested())
+                throw std::runtime_error("HSNE initialization cancelled");
+
             mv::streamed_point_data::copyRangeForDimensions(_inputData, block, firstRow, rowCount, dimensionIndices);
             std::copy(block.begin(), block.end(), output);
             ++loadedBlocks;
@@ -267,8 +276,15 @@ void HsneHierarchy::initialize()
         else
         {
             mv::streamed_point_data::copyDataForDimensions(_inputData, _inputDataBuffer, dimensionIndices,
-                [this](const float fraction) { _parentTask->setProgress(.1f + .22f * fraction, "Loading input data"); });
+                [this, &abortRequested](const float fraction) {
+                    if (abortRequested())
+                        throw std::runtime_error("HSNE initialization cancelled");
+                    _parentTask->setProgress(.1f + .22f * fraction, "Loading input data");
+                });
         }
+
+        if (abortRequested())
+            throw std::runtime_error("HSNE initialization cancelled");
 
         _numDimensions = static_cast<unsigned int>(effectiveDimensions);
         _hsne->setDimensionality(_numDimensions);
