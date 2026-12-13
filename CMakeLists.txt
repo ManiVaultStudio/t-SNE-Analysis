@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.22)
 if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.27.0")
     cmake_policy(SET CMP0144 NEW)    # Remove once we set min cmake version accordingly
 endif()
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 
 project("SNE-Analyses" C CXX)
 # Shared generic utilities for ManiVault PointData streaming.
@@ -191,7 +194,16 @@ set(THIRD_PARTY_JSON
 # This if-statement must be placed after the project() command to work.
 find_package(Eigen3 CONFIG QUIET)
 if(NOT TARGET Eigen3::Eigen)
-    message(FATAL_ERROR "Eigen3 is required for streamed PCA preprocessing in t-SNE and HSNE")
+    set(BUILD_TESTING OFF CACHE BOOL "Enable testing for Eigen" FORCE)
+    set(EIGEN_BUILD_TESTING OFF CACHE BOOL "Enable creation of Eigen tests" FORCE)
+    set(EIGEN_BUILD_DOC OFF CACHE BOOL "Enable creation of Eigen documentation" FORCE)
+    set(EIGEN_BUILD_DEMOS OFF CACHE BOOL "Toggles the building of the Eigen demos" FORCE)
+
+    include(FetchContent)
+    FetchContent_Declare(eigen
+        URL https://gitlab.com/libeigen/eigen/-/archive/5.0.1.tar.gz
+    )
+    FetchContent_MakeAvailable(eigen)
 endif()
 manivault_studio_enable_streamed_point_data_pca()
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
