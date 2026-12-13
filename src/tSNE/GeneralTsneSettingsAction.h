@@ -35,6 +35,7 @@ public: // Action getters
     IntegralAction& getNumIterationsAction() { return _computationAction.getNumIterationsAction(); };
     IntegralAction& getNumberOfComputedIterationsAction() { return _computationAction.getNumberOfComputedIterationsAction(); };
     IntegralAction& getPerplexityAction() { return _perplexityAction; };
+    IntegralAction& getPcaDimensionsAction() { return _pcaDimensionsAction; };
     TsneComputationAction& getComputationAction() { return _computationAction; }
     ToggleAction& getReinitAction() { return _reinitAction; }
     ToggleAction& getSaveProbDistAction() { return _saveProbDistAction; }
@@ -58,6 +59,7 @@ protected:
     OptionAction            _knnAlgorithmAction;                    /** KNN algorithm action */
     OptionAction            _distanceMetricAction;                  /** Distance metric action */
     IntegralAction          _perplexityAction;                      /** Perplexity action */
+    IntegralAction          _pcaDimensionsAction;                   /** PCA component count used before approximate neighbor search */
     TsneComputationAction   _computationAction;                     /** Computation action */
     ToggleAction            _reinitAction;                          /** Whether to re-initialize instead of recomputing from scratch */
     ToggleAction            _saveProbDistAction;                    /** Save t-SNE to projects action */

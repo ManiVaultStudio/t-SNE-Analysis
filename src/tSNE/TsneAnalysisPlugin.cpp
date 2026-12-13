@@ -194,13 +194,17 @@ void TsneAnalysisPlugin::startComputation()
     plugin_point_streaming::StreamedPointData streamedData;
     std::vector<bool> enabledDimensions = getInputDataset<Points>()->getDimensionsPickerAction().getEnabledDimensions();
     streamedData.numPoints = inputPoints->isFull() ? inputPoints->getNumPoints() : inputPoints->indices.size();
+    streamedData.pcaDimensions = static_cast<std::size_t>(
+        _tsneSettingsAction->getGeneralTsneSettingsAction().getPcaDimensionsAction().getValue());
     if (streamedData.numPoints > std::numeric_limits<uint32_t>::max())
         throw std::runtime_error("t-SNE supports at most uint32 point counts");
     for (uint32_t i = 0; i < inputPoints->getNumDimensions(); i++)
         if (enabledDimensions[i])
             streamedData.dimensions.push_back(i);
-    streamedData.visitRange = [inputPoints](uint64_t firstRow, uint64_t rowCount, uint64_t firstColumn, uint64_t columnCount, const PointDataAccessVisitor& visitor) {
-        inputPoints->visitRange(firstRow, rowCount, firstColumn, columnCount, visitor);
+    streamedData.loadBlock = [inputPoints, dimensions = streamedData.dimensions, block = std::vector<float>{}](
+        const std::size_t firstRow, const std::size_t rowCount, float* output) mutable {
+        mv::streamed_point_data::copyRangeForDimensions(inputPoints, block, firstRow, rowCount, dimensions);
+        std::copy(block.begin(), block.end(), output);
     };
     const auto numPoints = static_cast<uint32_t>(streamedData.numPoints);
 
@@ -260,7 +264,7 @@ void TsneAnalysisPlugin::continueComputation()
                 if (view.columns != 1 || outputRow + view.rows > currentEmbedding->getNumPoints())
                     throw std::runtime_error("Embedding point-data visitor returned an invalid shape");
                 for (uint64_t row = 0; row < view.rows; ++row)
-                    currentEmbeddingPositions[outputRow++ * 2 + dimension] = plugin_point_streaming::readValue(view, row);
+                    currentEmbeddingPositions[outputRow++ * 2 + dimension] = mv::streamed_point_data::readValue(view, row);
             });
             if (outputRow != currentEmbedding->getNumPoints())
                 throw std::runtime_error("Embedding point-data visitor returned an unexpected row count");

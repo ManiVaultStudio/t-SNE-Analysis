@@ -1,7 +1,7 @@
 #pragma once
 
 #include "KnnParameters.h"
-#include "StreamedPointData.h"
+#include "StreamedPointSource.h"
 #include "TsneData.h"
 #include "TsneParameters.h"
 
@@ -51,7 +51,7 @@ private:
     // default construction is inaccessible to outsiders
     TsneWorker(TsneParameters tsneParameters);
 public:
-    // The t-SNE worker computes exact nearest neighbors by repeatedly visiting bounded input ranges.
+    // The worker streams the selected dimensions through PCA, then builds an approximate neighbor graph.
     TsneWorker(TsneParameters tsneParameters, KnnParameters knnParameters, plugin_point_streaming::StreamedPointData data, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
     // The tsne object expects a probDist that is not symmetrized, no knn are computed
     TsneWorker(TsneParameters tsneParameters, const std::vector<hdi::data::MapMemEff<uint32_t, float>>& probDist, uint32_t numPoints, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding);
@@ -99,7 +99,7 @@ private:
     int                                     _currentIteration;              /** Current iteration in the embedding / gradient descent process */
     uint32_t                                _numPoints;                     /** Data variable */
     uint32_t                                _numDimensions;                 /** Data variable */
-    plugin_point_streaming::StreamedPointData _streamedData;                /** Bounded-memory point source for exact neighbor search */
+    plugin_point_streaming::StreamedPointData _streamedData;                /** Bounded-memory point source for PCA and approximate neighbors */
     ProbDistMatrix                          _probabilityDistribution;       /** High-dimensional probability distribution encoding point similarities */
     bool                                    _hasProbabilityDistribution;    /** Check if the worker was initialized with a probability distribution or data */
     GradientDescentGPU                       _GPGPU_tSNE;                   /** GPGPU t-SNE gradient descent implementation */

@@ -226,6 +226,15 @@ void HsneAnalysisPlugin::init()
         _hsneSettingsAction->getGradientDescentSettingsAction().setReadOnly(false);
         _hsneSettingsAction->getKnnSettingsAction().setReadOnly(false);
 
+        if (!_hierarchy->isInitialized())
+        {
+            auto& startAction = _hsneSettingsAction->getGeneralHsneSettingsAction().getStartAction();
+            startAction.setEnabled(true);
+            startAction.setText("Start");
+            startAction.setToolTip("HSNE initialization failed. Review the task message and adjust the input or settings.");
+            return;
+        }
+
         // TODO: fix recompute, see issues 140 and 152 on github.com/ManiVaultStudio/t-SNE-Analysis
         _hsneSettingsAction->getGeneralHsneSettingsAction().getStartAction().setEnabled(false);
         _hsneSettingsAction->getGeneralHsneSettingsAction().getStartAction().setText("Already computed"); // after fix: "Recompute"
@@ -257,7 +266,7 @@ void HsneAnalysisPlugin::init()
         // Initialize the HSNE algorithm with the given parameters and compute the hierarchy
         auto inputData      = getInputDataset<Points>();
         std::vector<bool> enabledDimensions = inputData->getDimensionsPickerAction().getEnabledDimensions();
-        _hierarchy->setDataAndParameters(inputData, getOutputDataset<Points>(), _hsneSettingsAction->getHsneParameters(), _hsneSettingsAction->getKnnParameters(), std::move(enabledDimensions));
+        _hierarchy->setDataAndParameters(inputData, getOutputDataset<Points>(), _hsneSettingsAction->getHsneParameters(), _hsneSettingsAction->getKnnParameters(), std::move(enabledDimensions), static_cast<std::size_t>(_hsneSettingsAction->getGeneralHsneSettingsAction().getPcaDimensionsAction().getValue()));
         _hierarchy->initParentTask();
 
         _hierarchy->moveToThread(&_hierarchyThread);
@@ -457,7 +466,7 @@ void HsneAnalysisPlugin::fromVariantMap(const QVariantMap& variantMap)
     _hsneSettingsAction->fromVariantMap(variantMap["HSNE Settings"].toMap());
 
     std::vector<bool> enabledDimensions = getInputDataset<Points>()->getDimensionsPickerAction().getEnabledDimensions();
-    _hierarchy->setDataAndParameters(getInputDataset<Points>(), getOutputDataset<Points>(), _hsneSettingsAction->getHsneParameters(), _hsneSettingsAction->getKnnParameters(), std::move(enabledDimensions));
+    _hierarchy->setDataAndParameters(getInputDataset<Points>(), getOutputDataset<Points>(), _hsneSettingsAction->getHsneParameters(), _hsneSettingsAction->getKnnParameters(), std::move(enabledDimensions), static_cast<std::size_t>(_hsneSettingsAction->getGeneralHsneSettingsAction().getPcaDimensionsAction().getValue()));
 
     if(variantMap.contains("publishLandmarkWeightsBool"))
         _hierarchy->setPublishLandmarkWeights(variantMap["publishLandmarkWeightsBool"].toBool());

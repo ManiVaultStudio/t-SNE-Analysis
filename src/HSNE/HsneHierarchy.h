@@ -74,7 +74,7 @@ signals:
     void finished();
 
 public:
-    void setDataAndParameters(const mv::Dataset<Points>& inputData, const mv::Dataset<Points>& outputData, const HsneParameters& parameters, const KnnParameters& knnParameters, std::vector<bool>&& enabledDimensions);
+    void setDataAndParameters(const mv::Dataset<Points>& inputData, const mv::Dataset<Points>& outputData, const HsneParameters& parameters, const KnnParameters& knnParameters, std::vector<bool>&& enabledDimensions, std::size_t pcaDimensions = 50);
 
     // Call before moving this object to another thread
     void initParentTask();
@@ -159,6 +159,7 @@ private:
     InfluenceHierarchy      _influenceHierarchy;
 
     std::vector<bool>       _enabledDimensions;
+    std::vector<float>      _inputDataBuffer;
     mv::Dataset<Points>     _inputData;
     mv::Dataset<Points>     _outputData;
     std::string             _inputDataName;
@@ -167,6 +168,7 @@ private:
     int                     _numScales = 1;
     unsigned int            _numPoints = 0;
     unsigned int            _numDimensions = 0;
+    std::size_t             _pcaDimensions = 50;
     Hsne::Parameters        _params;
     bool                    _isInit = false;
 

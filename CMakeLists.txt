@@ -5,6 +5,15 @@ if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.27.0")
 endif()
 
 project("SNE-Analyses" C CXX)
+# Shared generic utilities for ManiVault PointData streaming.
+if(NOT TARGET ManiVaultStudio::StreamedPointData)
+    include(FetchContent)
+    FetchContent_Declare(ManiVaultStudioStreamedPointData
+        GIT_REPOSITORY https://github.com/sbvis/manivault-studio-streamed-point-data.git
+        GIT_TAG abfd4672aa85428b7bf987abc9215f7f20ad4467
+    )
+    FetchContent_MakeAvailable(ManiVaultStudioStreamedPointData)
+endif()
 
 # -----------------------------------------------------------------------------
 # User options
@@ -180,6 +189,11 @@ set(THIRD_PARTY_JSON
 # Checks whether this is the first CMake run for this project.
 # If so, sets the CMake Install Prefix to the ManiVault install directory.
 # This if-statement must be placed after the project() command to work.
+find_package(Eigen3 CONFIG QUIET)
+if(NOT TARGET Eigen3::Eigen)
+    message(FATAL_ERROR "Eigen3 is required for streamed PCA preprocessing in t-SNE and HSNE")
+endif()
+manivault_studio_enable_streamed_point_data_pca()
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX ${MV_INSTALL_DIR} CACHE PATH "..." FORCE)
 endif()
@@ -192,3 +206,10 @@ endif()
 add_subdirectory(src/Common)
 add_subdirectory(src/tSNE)
 add_subdirectory(src/HSNE)
+
+
+target_link_libraries(TsneAnalysisPlugin PRIVATE ManiVaultStudio::StreamedPointData)
+target_link_libraries(HsneAnalysisPlugin PRIVATE ManiVaultStudio::StreamedPointData)
+
+target_link_libraries(TsneAnalysisPlugin PRIVATE ManiVaultStudio::StreamedPointDataPCA)
+target_link_libraries(HsneAnalysisPlugin PRIVATE ManiVaultStudio::StreamedPointDataPCA)

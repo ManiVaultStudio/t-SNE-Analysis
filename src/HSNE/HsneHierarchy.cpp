@@ -2,7 +2,9 @@
 
 #include "HsneParameters.h"
 #include "KnnParameters.h"
-#include "../Common/StreamedPointData.h"
+#include "../Common/StreamedPointSource.h"
+
+#include <ManiVaultStudio/StreamedPointData/Reduction.h>
 
 #include "DataHierarchyItem.h"
 #include "ImageData/Images.h"
@@ -10,7 +12,10 @@
 #include "hdi/utils/cout_log.h"
 
 #include <fstream>
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 #include "json/nlohmann/json.hpp"
@@ -23,7 +28,7 @@ constexpr auto _CACHE_SUBFOLDER_ = "hsne-cache";
 constexpr auto _HIERARCHY_CACHE_EXTENSION_ = "_hierarchy.hsne";
 constexpr auto _INFLUENCE_TOPDOWN_CACHE_EXTENSION_ = "_influence-tp-hierarchy.hsne";
 constexpr auto _PARAMETERS_CACHE_EXTENSION_ = "_parameters.hsne";
-constexpr auto _PARAMETERS_CACHE_VERSION_ = "1.0";
+constexpr auto _PARAMETERS_CACHE_VERSION_ = "1.1";
 
 namespace
 {
@@ -138,7 +143,7 @@ void HsneHierarchy::printScaleInfo() const
     std::cout << "AoI size: " << _hsne->scale(getNumScales() - 1)._area_of_influence.size() << std::endl;
 }
 
-void HsneHierarchy::setDataAndParameters(const mv::Dataset<Points>& inputData, const mv::Dataset<Points>& outputData, const HsneParameters& parameters, const KnnParameters& knnParameters, std::vector<bool>&& enabledDimensions)
+void HsneHierarchy::setDataAndParameters(const mv::Dataset<Points>& inputData, const mv::Dataset<Points>& outputData, const HsneParameters& parameters, const KnnParameters& knnParameters, std::vector<bool>&& enabledDimensions, const std::size_t pcaDimensions)
 {
     // Convert our own HSNE parameters to the HDI parameters
     _params = setParameters(parameters, knnParameters);
@@ -149,14 +154,17 @@ void HsneHierarchy::setDataAndParameters(const mv::Dataset<Points>& inputData, c
     _inputData = inputData;
     _outputData = outputData;
     _enabledDimensions = std::move(enabledDimensions);
+    _pcaDimensions = pcaDimensions;
 
     // Extract the enabled dimensions from the data
     unsigned int numEnabledDimensions = count_if(_enabledDimensions.begin(), _enabledDimensions.end(), [](bool b) { return b; });
 
     // Get data and hierarchy info
     _numScales = parameters.getNumScales();
-    _numPoints = _inputData->getNumPoints();
-    _numDimensions = numEnabledDimensions;
+    if (_inputData->getNumPoints() > std::numeric_limits<unsigned int>::max())
+        throw std::length_error("HSNE supports at most uint32 point counts");
+    _numPoints = static_cast<unsigned int>(_inputData->getNumPoints());
+    _numDimensions = static_cast<unsigned int>(std::min<std::size_t>(numEnabledDimensions, _pcaDimensions));
 
     // Check for source data file path
     std::string inputLoadPath = std::string();
@@ -205,43 +213,68 @@ void HsneHierarchy::initParentTask()
 void HsneHierarchy::initialize()
 {
     assert(_inputData.isValid());
+    _isInit = false;
 
     hdi::utils::CoutLog log;
 
-    // Check of hsne data can be loaded from cache on disk, otherwise compute hsne hierarchy
-    bool hsneLoadedFromCache = loadCache(_params, log);
-    if (hsneLoadedFromCache == false) {
+    try
+    {
+        if (_pcaDimensions < 2)
+            throw std::invalid_argument("HSNE PCA dimensions must be at least 2");
+
+        // Check if HSNE data can be loaded from cache; otherwise compute the hierarchy.
+        const bool hsneLoadedFromCache = loadCache(_params, log);
+        if (!hsneLoadedFromCache) {
         std::cout << "Initializing HSNE hierarchy" << std::endl;
 
         // Set up a logger
         _hsne->setLogger(&log);
 
-        // Set the dimensionality of the data in the HSNE object
-        _hsne->setDimensionality(_numDimensions);
-
         _parentTask->setProgress(.1f, "Data similarities");
 
-        // Load data and enabled dimensions
-        std::vector<float> data;
-        std::vector<unsigned int> dimensionIndices;
-        data.resize((_inputData->isFull() ? _inputData->getNumPoints() : _inputData->indices.size()) * _numDimensions);
+        // Stream selected dimensions into a bounded PCA projection when needed.
+        std::vector<std::uint64_t> dimensionIndices;
         for (int i = 0; i < _inputData->getNumDimensions(); i++)
-            if (_enabledDimensions[i]) dimensionIndices.push_back(i);
+            if (_enabledDimensions[i])
+                dimensionIndices.push_back(static_cast<std::uint64_t>(i));
 
-        for (size_t column = 0; column < dimensionIndices.size(); ++column) {
-            size_t outputRow = 0;
-            _inputData->visitColumns(dimensionIndices[column], 1, [&](const PointDataAccessView& view) {
-                if (view.columns != 1 || outputRow > _numPoints || view.rows > _numPoints - outputRow)
-                    throw std::runtime_error("HSNE point-data visitor returned an invalid shape");
-                for (uint64_t row = 0; row < view.rows; ++row)
-                    data[outputRow++ * dimensionIndices.size() + column] = plugin_point_streaming::readValue(view, row);
-            });
-            if (outputRow != _numPoints)
-                throw std::runtime_error("HSNE point-data visitor returned an unexpected row count");
+        if (dimensionIndices.empty())
+            throw std::runtime_error("HSNE requires at least one selected input dimension");
+
+        constexpr std::size_t maxBlockValues = 4U * 1024U * 1024U;
+        const auto pcaBlockRows = std::min<std::size_t>(512, std::max<std::size_t>(1, maxBlockValues / dimensionIndices.size()));
+        const auto pcaBlocksPerPass = (static_cast<std::size_t>(_numPoints) + pcaBlockRows - 1) / pcaBlockRows;
+        auto loadBlock = [this, &dimensionIndices, pcaBlocksPerPass, loadedBlocks = std::size_t{0}, block = std::vector<float>{}](
+            const std::size_t firstRow, const std::size_t rowCount, float* output) mutable {
+            mv::streamed_point_data::copyRangeForDimensions(_inputData, block, firstRow, rowCount, dimensionIndices);
+            std::copy(block.begin(), block.end(), output);
+            ++loadedBlocks;
+            const auto totalBlocks = std::max<std::size_t>(1, 4 * pcaBlocksPerPass);
+            _parentTask->setProgress(.1f + .22f * static_cast<float>(loadedBlocks) / totalBlocks, "Streaming PCA reduction");
+        };
+
+        std::size_t effectiveDimensions = dimensionIndices.size();
+        if (dimensionIndices.size() > _pcaDimensions)
+        {
+            effectiveDimensions = _pcaDimensions;
+            const auto succeeded = mv::streamed_point_data::pcaStream(
+                loadBlock, _numPoints, dimensionIndices.size(), _inputDataBuffer, effectiveDimensions,
+                mv::streamed_point_data::PcaAlgorithm::Covariance,
+                mv::streamed_point_data::PcaNormalization::None, false);
+            if (!succeeded || effectiveDimensions == 0)
+                throw std::runtime_error("HSNE streamed PCA reduction failed");
+        }
+        else
+        {
+            mv::streamed_point_data::copyDataForDimensions(_inputData, _inputDataBuffer, dimensionIndices,
+                [this](const float fraction) { _parentTask->setProgress(.1f + .22f * fraction, "Loading input data"); });
         }
 
+        _numDimensions = static_cast<unsigned int>(effectiveDimensions);
+        _hsne->setDimensionality(_numDimensions);
+
         // Initialize HSNE with the input data and the given parameters
-        _hsne->initialize((Hsne::scalar_type*)data.data(), _numPoints, _params);
+        _hsne->initialize(_inputDataBuffer.data(), _numPoints, _params);
 
         _parentTask->setProgress(.33f, "Adding scales");
 
@@ -265,9 +298,20 @@ void HsneHierarchy::initialize()
             saveCacheHsne(_params);
         }
 
-    }
+        }
 
-    _isInit = true;
+        _isInit = true;
+    }
+    catch (const std::exception& error)
+    {
+        _isInit = false;
+        qWarning() << "HSNE initialization failed:" << error.what();
+        if (_parentTask)
+        {
+            _parentTask->setProgressDescription(QString::fromUtf8(error.what()));
+            _parentTask->setAborted();
+        }
+    }
 
     emit finished();
     this->moveToThread(QCoreApplication::instance()->thread());
@@ -355,6 +399,7 @@ void HsneHierarchy::saveCacheParameters(std::string fileName, const Hsne::Parame
     parameters["Input data name"] = _inputDataName;
     parameters["Number of points"] = _numPoints;
     parameters["Number of dimensions"] = _numDimensions;
+    parameters["PCA dimensions"] = _pcaDimensions;
 
     parameters["Number of Scales"] = _numScales;
 
@@ -524,6 +569,7 @@ bool HsneHierarchy::checkCacheParameters(const std::string fileName, const Hsne:
     if (!checkParam("Input data name", _inputDataName)) return false;
     if (!checkParam("Number of points", _numPoints)) return false;
     if (!checkParam("Number of dimensions", _numDimensions)) return false;
+    if (!checkParam("PCA dimensions", _pcaDimensions)) return false;
 
     if (!checkParam("Number of Scales", _numScales)) return false;
 

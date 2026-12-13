@@ -49,7 +49,7 @@ public:
     int getNumNearestNeighbors() const { return _numNeighbors; }
     int getNumWalksForAreaOfInfluence() const { return _numWalksForAreaOfInfluence; }
     int getMinWalksRequired() const { return _minWalksRequired; }
-    bool useMonteCarloSampling() const { return _useOutOfCoreComputation; }
+    bool useMonteCarloSampling() const { return _useMonteCarloSampling; }
     bool useOutOfCoreComputation() const { return _useOutOfCoreComputation; }
 
     // Plugin specific

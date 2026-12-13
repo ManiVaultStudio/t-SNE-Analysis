@@ -12,12 +12,14 @@ GeneralHsneSettingsAction::GeneralHsneSettingsAction(HsneSettingsAction& hsneSet
     _distanceMetricAction(this, "Distance metric"),
     _publishLandmarkWeightAction(this, "Publish landmark weights", false),
     _numKnnAction(this, "Number of NN"),
+    _pcaDimensionsAction(this, "PCA dimensions for neighbor search"),
     _startAction(this, "Start")
 {
     addAction(&_numScalesAction);
     addAction(&_knnAlgorithmAction);
     addAction(&_distanceMetricAction);
     addAction(&_numKnnAction);
+    addAction(&_pcaDimensionsAction);
     addAction(&_publishLandmarkWeightAction);
     addAction(&_startAction);
 
@@ -25,14 +27,17 @@ GeneralHsneSettingsAction::GeneralHsneSettingsAction(HsneSettingsAction& hsneSet
     _numScalesAction.setDefaultWidgetFlags(IntegralAction::SpinBox);
     _distanceMetricAction.setDefaultWidgetFlags(OptionAction::ComboBox);
     _numKnnAction.setDefaultWidgetFlags(IntegralAction::SpinBox | IntegralAction::Slider);
+    _pcaDimensionsAction.setDefaultWidgetFlags(IntegralAction::SpinBox | IntegralAction::Slider);
 
     _numScalesAction.initialize(1, 10, hsneSettingsAction.getHsneParameters().getNumScales());
     _knnAlgorithmAction.initialize(QStringList({ "FLANN", "HNSW", "ANNOY" }), "HNSW");
     _distanceMetricAction.initialize(QStringList({ "Euclidean", "Cosine", "Inner Product", "Manhattan", "Hamming", "Dot" }), "Euclidean");
     _numKnnAction.initialize(3, 300, 90);
+    _pcaDimensionsAction.initialize(2, 256, 50);
 
     _publishLandmarkWeightAction.setToolTip("Create a second output dataset that stores the landmark weight\n(propotional to how many data points each landmark represents).");
     _numScalesAction.setToolTip("Number of hierarchy scales: e.g. 2 scales indicates one abstraction scale \nabove the data level, which is a scale itself.");
+    _pcaDimensionsAction.setToolTip("PCA dimensions used for approximate neighbor search. Selected input dimensions are streamed in bounded blocks.");
     _startAction.setToolTip("Initialize the HSNE hierarchy and create an embedding");
 
     const auto updateNumScales = [this]() -> void {
@@ -82,6 +87,7 @@ GeneralHsneSettingsAction::GeneralHsneSettingsAction(HsneSettingsAction& hsneSet
         _publishLandmarkWeightAction.setEnabled(enabled);
         _numScalesAction.setEnabled(enabled);
         _numKnnAction.setEnabled(enabled);
+        _pcaDimensionsAction.setEnabled(enabled);
         _startAction.setEnabled(enabled);
     };
 
@@ -121,6 +127,7 @@ void GeneralHsneSettingsAction::fromVariantMap(const QVariantMap& variantMap)
     _distanceMetricAction.fromParentVariantMap(variantMap);
     _publishLandmarkWeightAction.fromParentVariantMap(variantMap, true);
     _numKnnAction.fromParentVariantMap(variantMap);
+    _pcaDimensionsAction.fromParentVariantMap(variantMap);
     _startAction.fromParentVariantMap(variantMap);
 }
 
@@ -133,6 +140,7 @@ QVariantMap GeneralHsneSettingsAction::toVariantMap() const
     _distanceMetricAction.insertIntoVariantMap(variantMap);
     _publishLandmarkWeightAction.insertIntoVariantMap(variantMap);
     _numKnnAction.insertIntoVariantMap(variantMap);
+    _pcaDimensionsAction.insertIntoVariantMap(variantMap);
     _startAction.insertIntoVariantMap(variantMap);
 
     return variantMap;

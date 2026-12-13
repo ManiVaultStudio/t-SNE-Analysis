@@ -32,6 +32,7 @@ public: // Action getters
     HsneSettingsAction& getHsneSettingsAction() { return _hsneSettingsAction; }
     OptionAction& getKnnAlgorithmAction() { return _knnAlgorithmAction; }
     IntegralAction& getNumKnnAction() { return _numKnnAction; };
+    IntegralAction& getPcaDimensionsAction() { return _pcaDimensionsAction; };
     OptionAction& getDistanceMetricAction() { return _distanceMetricAction; }
     ToggleAction& getPublishLandmarkWeightAction() { return _publishLandmarkWeightAction; }
     IntegralAction& getNumScalesAction() { return _numScalesAction; }
@@ -58,5 +59,6 @@ protected:
     OptionAction            _distanceMetricAction;                  /** Distance metric action */
     ToggleAction            _publishLandmarkWeightAction;           /** Whether to create a dataset that contains the landmark weights */
     IntegralAction          _numKnnAction;                          /** Number of Knn action */
+    IntegralAction          _pcaDimensionsAction;                   /** PCA component count used before approximate neighbor search */
     TriggerAction           _startAction;                           /** Start action */
 };
