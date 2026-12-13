@@ -155,7 +155,10 @@ std::vector<float> InitTsneSettings::getInitEmbedding(size_t numPoints)
 
         qDebug() << "Initialize t-SNE embedding with " << initData->getGuiName() << " using dimensions " << xDim << " and " << yDim;
 
-        for (const auto& [dimension, outputDimension] : { std::pair{xDim, 0}, std::pair{yDim, 1} }) {
+        const std::pair<decltype(xDim), int> dimensions[] = { { xDim, 0 }, { yDim, 1 } };
+        for (const auto& dimensionMapping : dimensions) {
+            const auto dimension = dimensionMapping.first;
+            const auto outputDimension = dimensionMapping.second;
             size_t outputRow = 0;
             initData->visitColumns(dimension, 1, [&](const PointDataAccessView& view) {
                 if (view.columns != 1 || outputRow + view.rows > numPoints)
