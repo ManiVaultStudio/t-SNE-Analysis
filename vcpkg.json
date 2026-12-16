@@ -1,0 +1,23 @@
+{
+  "name": "t-sne-analysis",
+  "version": "0.1.0",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    },
+    {
+      "name": "mv-core"
+    },
+    { 
+      "name": "hdilib"
+    },
+    {
+      "name": "lz4"
+    }
+  ]
+}

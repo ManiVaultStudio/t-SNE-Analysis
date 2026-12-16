@@ -9,7 +9,7 @@ project("SNE-Analyses" C CXX)
 # -----------------------------------------------------------------------------
 # User options
 # -----------------------------------------------------------------------------
-option(MV_SNE_USE_ARTIFACTORY_LIBS "Use the prebuilt libraries from artifactory" ON)
+option(MV_SNE_USE_ARTIFACTORY_LIBS "Use the prebuilt libraries from artifactory" OFF)
 option(MV_SNE_USE_AVX "Enable AVX support" OFF)
 option(MV_UNITY_BUILD "Combine target source files into batches for faster compilation" OFF)
 set(MV_SNE_OPTIMIZATION_LEVEL "2" CACHE STRING "Optimization level for all targets in release builds, e.g. 0, 1, 2")
