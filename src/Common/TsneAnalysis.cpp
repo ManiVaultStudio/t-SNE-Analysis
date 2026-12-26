@@ -1,5 +1,8 @@
 #include "TsneAnalysis.h"
 
+#include <AbstractProjectManager.h>
+#include <CoreInterface.h>
+
 #include <ManiVaultStudio/StreamedPointData/Reduction.h>
 
 #ifdef __APPLE__
@@ -20,6 +23,8 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QScopeGuard>
+#include <QPointer>
 
 #include "hdi/utils/scoped_timers.h"
 #include "hdi/utils/math_utils.h"
@@ -87,6 +92,7 @@ TsneWorker::TsneWorker(TsneParameters parameters, std::vector<hdi::data::MapMemE
 
 TsneWorker::~TsneWorker()
 {
+    delete _tasks;
     delete _offscreenBuffer;
 }
 
@@ -115,7 +121,7 @@ void TsneWorker::setParentTask(mv::Task* parentTask)
 {
     _parentTask = parentTask;
 
-    //_tasks->getComputeGradientDescentTask().setGuiScopes({ Task::GuiScope::Foreground });
+    createTasks();
 }
 
 void TsneWorker::setInitEmbedding(const hdi::data::Embedding<float>::scalar_vector_type& initEmbedding)
@@ -148,7 +154,9 @@ void TsneWorker::setCurrentIteration(int currentIteration)
 
 void TsneWorker::createTasks()
 {
-    _tasks = new TsneWorkerTasks(this, _parentTask);
+    // Task owns timers that must stay on the GUI thread. Its setters queue
+    // worker updates. Destroy these tasks on the GUI thread after joining.
+    _tasks = new TsneWorkerTasks(nullptr, _parentTask);
 }
 
 hdi::dr::TsneParameters TsneWorker::tsneParameters()
@@ -261,6 +269,12 @@ void TsneWorker::computeSimilarities()
 }
 void TsneWorker::computeGradientDescent(uint32_t iterations)
 {
+    const int beginIteration = _currentIteration.load();
+    // getNumIterations() reports the current index plus one.
+    if (iterations >= static_cast<uint32_t>(std::numeric_limits<int>::max() - beginIteration))
+        throw std::overflow_error("Too many t-SNE iterations");
+    const int endIteration = beginIteration + static_cast<int>(iterations);
+
     if (_shouldStop)
         return;
 
@@ -333,21 +347,14 @@ void TsneWorker::computeGradientDescent(uint32_t iterations)
             _CPU_tSNE.doAnIteration();
     };
 
-    auto gradientDescentCleanup = [this]() {
+    _tasks->getInitializeTsneTask().setRunning();
+    const auto releaseContext = qScopeGuard([this]() {
         if (_tsneParameters.getGradientDescentType() == GradientDescentType::GPU)
             _offscreenBuffer->releaseContext();
-        else
-            return; // Nothing to do for CPU implementation
-    };
-
-    _tasks->getInitializeTsneTask().setRunning();
-
+    });
     initTSNE();
-
     _tasks->getInitializeTsneTask().setFinished();
-
-    const auto beginIteration = _currentIteration;
-    const auto endIteration = beginIteration + iterations;
+    _canContinue = true;
 
     double elapsed = 0;
     double t_grad = 0;
@@ -360,7 +367,7 @@ void TsneWorker::computeGradientDescent(uint32_t iterations)
         int currentStepIndex = 0;
 
         // Performs gradient descent for every iteration
-        for (_currentIteration = beginIteration; _currentIteration < endIteration; ++_currentIteration) {
+        for (int iteration = beginIteration; iteration < endIteration && !_shouldStop; ++iteration) {
 
             _tasks->getComputeGradientDescentTask().setSubtaskStarted(currentStepIndex);
 
@@ -369,7 +376,8 @@ void TsneWorker::computeGradientDescent(uint32_t iterations)
             // Perform t-SNE iteration
             singleTSNEIteration();
 
-            if (_currentIteration > 0 && _tsneParameters.getUpdateCore() > 0 && _currentIteration % _tsneParameters.getUpdateCore() == 0)
+            _currentIteration.store(iteration + 1);
+            if (iteration > 0 && _tsneParameters.getUpdateCore() > 0 && iteration % _tsneParameters.getUpdateCore() == 0)
                 updateEmbedding(_outEmbedding);
 
             if (t_grad > 1000)
@@ -388,18 +396,16 @@ void TsneWorker::computeGradientDescent(uint32_t iterations)
             QCoreApplication::processEvents();
         }
 
-        gradientDescentCleanup();
-
         updateEmbedding(_outEmbedding);
 
-        _tasks->getComputeGradientDescentTask().setFinished();
+        if (!_shouldStop)
+            _tasks->getComputeGradientDescentTask().setFinished();
     }
 
     qDebug() << "--------------------------------------------------------------------------------";
-    qDebug() << "tSNE: Finished embedding in: " << elapsed / 1000 << " seconds, with " << _currentIteration << " total iterations (" << endIteration - beginIteration << " new iterations)";
+    qDebug() << "tSNE: Finished embedding in: " << elapsed / 1000 << " seconds, with " << _currentIteration.load() << " total iterations (" << _currentIteration.load() - beginIteration << " new iterations)";
     qDebug() << "================================================================================";
 
-    emit finished();
 }
 
 void TsneWorker::copyEmbeddingOutput()
@@ -409,11 +415,7 @@ void TsneWorker::copyEmbeddingOutput()
 
 void TsneWorker::compute()
 {
-    createTasks();
-
-    connect(_parentTask, &Task::requestAbort, this, [this]() -> void { _shouldStop = true; }, Qt::DirectConnection);
-
-    _shouldStop = false;
+    connect(_parentTask, &Task::requestAbort, this, &TsneWorker::stop, Qt::DirectConnection);
 
     double t = 0.0;
     bool computingSimilarities = false;
@@ -429,6 +431,7 @@ void TsneWorker::compute()
 
             computeGradientDescent(_tsneParameters.getNumIterations());
         } catch (const std::exception& error) {
+            _canContinue = false;
             if (!_shouldStop)
                 qWarning() << "t-SNE computation failed:" << error.what();
             if (_tasks && computingSimilarities)
@@ -441,16 +444,7 @@ void TsneWorker::compute()
  
     qDebug() << "t-SNE total compute time: " << t / 1000 << " seconds.";
 
-    if (_shouldStop) {
-        _tasks->getComputeGradientDescentTask().setAborted();
-        _parentTask->setAborted();
-        emit aborted();
-    } else {
-        _tasks->getComputeGradientDescentTask().setFinished();
-        _parentTask->setFinished();
-    }
-
-    resetThread();
+    finishComputation();
 }
 
 void TsneWorker::continueComputation(uint32_t iterations)
@@ -458,16 +452,33 @@ void TsneWorker::continueComputation(uint32_t iterations)
     _tasks->getInitializeOffScreenBufferTask().setEnabled(false);
     _tasks->getComputingSimilaritiesTask().setEnabled(false);
     _tasks->getInitializeTsneTask().setEnabled(false);
-    
-    connect(_parentTask, &Task::requestAbort, this, [this]() -> void { _shouldStop = true; }, Qt::DirectConnection);
 
-    _shouldStop = false;
+    try {
+        computeGradientDescent(iterations);
+    } catch (const std::exception& error) {
+        _canContinue = false;
+        _parentTask->setProgressDescription(QString::fromUtf8(error.what()));
+        _shouldStop = true;
+    }
 
-    computeGradientDescent(iterations);
+    finishComputation();
+}
 
-    _parentTask->setFinished();
+void TsneWorker::finishComputation()
+{
+    const bool stopped = _shouldStop.load();
+    if (stopped) {
+        _tasks->getComputeGradientDescentTask().setAborted();
+        _parentTask->setAborted();
+    } else {
+        _parentTask->setFinished();
+    }
 
     resetThread();
+    if (stopped)
+        emit aborted();
+    else
+        emit finished();
 }
 
 void TsneWorker::stop()
@@ -480,24 +491,27 @@ TsneAnalysis::TsneAnalysis() :
     _task(nullptr)
 {
     qRegisterMetaType<TsneData>();
+    connect(&mv::projects(), &mv::AbstractProjectManager::projectAboutToBeCreated, this, [this]() {
+        deleteWorker();
+        _task = nullptr;
+    });
 }
 
 TsneAnalysis::~TsneAnalysis()
 {
-    _workerThread.quit();           // Signal the thread to quit gracefully
-    if (!_workerThread.wait(500))   // Wait for the thread to actually finish
-        _workerThread.terminate();  // Terminate thread after 0.5 seconds
-
     deleteWorker();
 }
 
 void TsneAnalysis::deleteWorker()
 {
-    if (_tsneWorker)
-    {
-        _tsneWorker->changeThread(QThread::currentThread());
-        delete _tsneWorker;
-    }
+    if (!_tsneWorker)
+        return;
+
+    _tsneWorker->stop();
+    _workerThread.quit();
+    _workerThread.wait();
+    delete _tsneWorker;
+    _tsneWorker = nullptr;
 }
 
 void TsneAnalysis::startComputation(TsneParameters parameters, const std::vector<hdi::data::MapMemEff<uint32_t, float>>& probDist, uint32_t numPoints, const hdi::data::Embedding<float>::scalar_vector_type* initEmbedding, int previousIterations)
@@ -533,9 +547,10 @@ void TsneAnalysis::startComputation(TsneParameters parameters, KnnParameters knn
 
 void TsneAnalysis::continueComputation(int iterations)
 {
-    if (!canContinue())
+    if (iterations <= 0 || !canContinue() || _tsneWorker->thread() != QThread::currentThread())
         return;
 
+    _tsneWorker->prepareContinuation();
     _tsneWorker->changeThread(&_workerThread);
 
     emit continueWorker(iterations);
@@ -543,15 +558,25 @@ void TsneAnalysis::continueComputation(int iterations)
 
 void TsneAnalysis::stopComputation()
 {
-    emit stopWorker();  // to _workerThread in Thread
-    
-    emit aborted();     // to external listeners
+    emit stopWorker();
 }
 
 void TsneAnalysis::setTask(mv::Task* task)
 {
     assert(task);
+    if (_task != task)
+        deleteWorker();
     _task = task;
+}
+
+void TsneAnalysis::releaseTask(mv::Task* task)
+{
+    // Dataset removal must join the worker before its parent task disappears.
+    if (_task != task)
+        return;
+
+    deleteWorker();
+    _task = nullptr;
 }
 
 void TsneAnalysis::setInitEmbedding(const hdi::data::Embedding<float>::scalar_vector_type& initEmbedding)
@@ -567,15 +592,32 @@ void TsneAnalysis::startComputation()
     _tsneWorker->getOffscreenBuffer().initialize();
     _tsneWorker->changeThread(&_workerThread);
     
+    // Even if quit precedes delivery of startWorker, return the GL context
+    // and worker to the owning thread before destruction.
+    connect(&_workerThread, &QThread::finished, _tsneWorker, [this]() {
+        if (_tsneWorker->thread() == QThread::currentThread())
+            _tsneWorker->changeThread(thread());
+    }, Qt::DirectConnection);
+
     // To-Worker signals
     connect(this, &TsneAnalysis::startWorker, _tsneWorker, &TsneWorker::compute);
     connect(this, &TsneAnalysis::continueWorker, _tsneWorker, &TsneWorker::continueComputation);
     connect(this, &TsneAnalysis::stopWorker, _tsneWorker, &TsneWorker::stop, Qt::DirectConnection);
 
-    // From-Worker signals
-    connect(_tsneWorker, &TsneWorker::embeddingUpdate, this, &TsneAnalysis::embeddingUpdate);
-    connect(_tsneWorker, &TsneWorker::finished, this, &TsneAnalysis::finished);
-    connect(_tsneWorker, &TsneWorker::aborted, this, &TsneAnalysis::aborted);
+    // A replacement run may start before queued updates from the old worker arrive.
+    const QPointer<TsneWorker> worker(_tsneWorker);
+    connect(_tsneWorker, &TsneWorker::embeddingUpdate, this, [this, worker](const TsneData& data) {
+        if (worker)
+            emit embeddingUpdate(data);
+    });
+    connect(_tsneWorker, &TsneWorker::finished, this, [this, worker]() {
+        if (worker)
+            emit finished();
+    });
+    connect(_tsneWorker, &TsneWorker::aborted, this, [this, worker]() {
+        if (worker)
+            emit aborted();
+    });
 
     _workerThread.start();
 

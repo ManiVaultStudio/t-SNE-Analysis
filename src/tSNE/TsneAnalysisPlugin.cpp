@@ -41,7 +41,13 @@ TsneAnalysisPlugin::TsneAnalysisPlugin(const PluginFactory* factory) :
 
 TsneAnalysisPlugin::~TsneAnalysisPlugin(void)
 {
-    _tsneSettingsAction->getComputationAction().getStopComputationAction().trigger();
+    _tsneAnalysis.stopComputation();
+
+    // The dataset can outlive its analysis when the plugin manager resets first.
+    for (auto& output : getOutputDatasets()) {
+        if (output.isValid() && output->getAnalysis() == this)
+            output->setAnalysis(nullptr);
+    }
 }
 
 void TsneAnalysisPlugin::init()
@@ -143,7 +149,7 @@ void TsneAnalysisPlugin::init()
         stopComputation();
     });
 
-    connect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, [this](const TsneData tsneData) {
+    connect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, [this](const TsneData& tsneData) {
 
         // Update the output points dataset with new data from the TSNE analysis
         getOutputDataset<Points>()->setData(tsneData.getData().data(), tsneData.getNumPoints(), 2);
@@ -169,12 +175,18 @@ void TsneAnalysisPlugin::init()
 
     _tsneAnalysis.setTask(&datasetTask);
 
+    _eventListener.addSupportedEventType(static_cast<std::uint32_t>(EventType::DatasetAboutToBeRemoved));
     _eventListener.addSupportedEventType(static_cast<std::uint32_t>(EventType::DatasetDataChanged));
     _eventListener.registerDataEvent([this](DatasetEvent* dataEvent) {
-        const auto& dataset = dataEvent->getDataset();
+        auto dataset = dataEvent->getDataset();
 
         if (dataset->getDataType() != PointType)
             return;
+
+        if (dataEvent->getType() == EventType::DatasetAboutToBeRemoved) {
+            _tsneAnalysis.releaseTask(&dataset->getTask());
+            return;
+        }
 
         _tsneSettingsAction->getInitalEmbeddingSettingsAction().updateDatasetPicker();
 

@@ -169,6 +169,23 @@ if(NOT ${HDILib_FOUND})
 endif()
 message (STATUS "Found HDILib at ${HDILIB_ROOT} with ${HDILib_LINK_LIBS}")
 
+# The Windows Artifactory static archives use /MT, while ManiVault uses /MD.
+# HDILib also requests those archives transitively through LINK_ONLY.
+if(MSVC AND MV_SNE_USE_ARTIFACTORY_LIBS AND TARGET HDI::hdidimensionalityreduction
+   AND TARGET flann::flann_cpp AND TARGET LZ4::lz4_shared)
+    set(FLANN_TARGET flann::flann_cpp)
+    set(LZ4_TARGET LZ4::lz4_shared)
+    get_target_property(hdi_links HDI::hdidimensionalityreduction INTERFACE_LINK_LIBRARIES)
+    list(TRANSFORM hdi_links REPLACE "flann::flann_cpp_s" "flann::flann_cpp")
+    list(TRANSFORM hdi_links REPLACE "LZ4::lz4_static" "LZ4::lz4_shared")
+    set_property(TARGET HDI::hdidimensionalityreduction PROPERTY INTERFACE_LINK_LIBRARIES "${hdi_links}")
+
+    foreach(component IN ITEMS PLUGIN_HSNE PLUGIN_TSNE)
+        install(IMPORTED_RUNTIME_ARTIFACTS flann::flann_cpp LZ4::lz4_shared
+            RUNTIME DESTINATION . COMPONENT ${component})
+    endforeach()
+endif()
+
 find_package(OpenGL REQUIRED)
 find_package(OpenMP)
 

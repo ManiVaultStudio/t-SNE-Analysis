@@ -13,6 +13,7 @@
 #include <Task.h>
 
 #include <QThread>
+#include <atomic>
 
 #include <optional>
 #include <functional>
@@ -65,6 +66,8 @@ public: // Setter
     void setParentTask(mv::Task* parentTask);
     void setInitEmbedding(const hdi::data::Embedding<float>::scalar_vector_type& initEmbedding);
     void setCurrentIteration(int currentIteration);
+    bool canContinue() const { return _canContinue.load(); }
+    void prepareContinuation() { _shouldStop = false; }
     void changeThread(QThread* targetThread);
 
 public: // Getter
@@ -78,7 +81,7 @@ public slots:
     void stop();
 
 signals:
-    void embeddingUpdate(TsneData tsneData);
+    void embeddingUpdate(const TsneData& tsneData);
     void finished();
     void aborted();
 
@@ -91,12 +94,13 @@ private:
     hdi::dr::TsneParameters tsneParameters();
     hdi::dr::HDJointProbabilityGenerator<float>::Parameters probGenParameters();
 
+    void finishComputation();
     void resetThread();
 
 private:
     TsneParameters                          _tsneParameters;                /** Parameters for the execution of the similarity computation and gradient descent */
     KnnParameters                           _knnParameters;                 /** Parameters for the aknn search */
-    int                                     _currentIteration;              /** Current iteration in the embedding / gradient descent process */
+    std::atomic_int                         _currentIteration;              /** Current iteration in the embedding / gradient descent process */
     uint32_t                                _numPoints;                     /** Data variable */
     uint32_t                                _numDimensions;                 /** Data variable */
     plugin_point_streaming::StreamedPointData _streamedData;                /** Bounded-memory point source for PCA and approximate neighbors */
@@ -107,7 +111,8 @@ private:
     hdi::data::Embedding<float>             _embedding;                     /** Storage of current embedding */
     TsneData                                _outEmbedding;                  /** Transfer embedding data array */
     OffscreenBuffer*                        _offscreenBuffer;               /** Offscreen OpenGL buffer required to run the gradient descent */
-    bool                                    _shouldStop;                    /** Termination flags */
+    std::atomic_bool                        _canContinue{false};
+    std::atomic_bool                        _shouldStop;                    /** Termination flags */
 
 private: 
     mv::Task*                               _parentTask;                    /** Task: parent */
@@ -134,11 +139,12 @@ public: // Interactions
 
 public: // Setter
     void setTask(mv::Task* task);
+    void releaseTask(mv::Task* task);
     void setInitEmbedding(const hdi::data::Embedding<float>::scalar_vector_type& initEmbedding);
 
 public: // Getter
     int getNumIterations() const { return (_tsneWorker) ? _tsneWorker->getNumIterations() : -1; };
-    bool canContinue() const { return (_tsneWorker) ? _tsneWorker->getNumIterations() >= 1 : false; };
+    bool canContinue() const { return _tsneWorker && _tsneWorker->canContinue(); };
     std::optional<ProbDistMatrix*> getProbabilityDistribution() { return (_tsneWorker) ? std::optional<ProbDistMatrix*>(_tsneWorker->getProbabilityDistribution()) : std::nullopt; };
     const std::optional<ProbDistMatrix*> getProbabilityDistribution() const { return (_tsneWorker) ? std::optional<ProbDistMatrix*>(_tsneWorker->getProbabilityDistribution()) : std::nullopt; };
 
@@ -153,7 +159,7 @@ signals:
     void stopWorker();
 
     // Outgoing signals
-    void embeddingUpdate(const TsneData tsneData);
+    void embeddingUpdate(const TsneData& tsneData);
     void started();
     void finished();
     void aborted();

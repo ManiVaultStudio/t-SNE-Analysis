@@ -1,7 +1,5 @@
 #include "HsneScaleAction.h"
 
-#include <util/Serialization.h>
-
 #include "DataHierarchyItem.h"
 #include "GradientDescentSettingsAction.h"
 #include "HsneHierarchy.h"
@@ -16,6 +14,7 @@
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 #include <QMenu>
@@ -27,7 +26,6 @@
 using namespace mv;
 using namespace mv::gui;
 using namespace mv::util;
-
 
 HsneScaleAction::HsneScaleAction(QObject* parent, HsneHierarchy& hsneHierarchy, Dataset<Points> inputDataset, Dataset<Points> embeddingDataset) :
     GroupAction(parent, "HSNE Scale", true),
@@ -138,7 +136,10 @@ void HsneScaleAction::initLayoutAndConnection()
             _tsneAnalysis.setTask(&datasetTask);
             datasetTask.setRunning();
 
+            disconnect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, nullptr);
             connect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, [this](const TsneData& tsneData) {
+                if (!_embedding.isValid())
+                    return;
                 _embedding->setData(tsneData.getData().data(), tsneData.getNumPoints(), 2);
                 getNumberOfComputedIterationsAction().setValue(_tsneAnalysis.getNumIterations() - 1);
                 events().notifyDatasetDataChanged(_embedding);
@@ -146,14 +147,18 @@ void HsneScaleAction::initLayoutAndConnection()
         };
 
         connect(&_computationAction.getStartComputationAction(), &TriggerAction::triggered, this, [this, initUpdateEmbedding]() {
-            initUpdateEmbedding();
-            
+            if (_drillIndices.empty() || _drillIndices.size() > std::numeric_limits<uint32_t>::max())
+                return;
+
             HsneMatrix refinedTransitionMatrix;
             assert(_currentScaleLevel + 1 <= _hsneHierarchy.getTopScale());
             _hsneHierarchy.getTransitionMatrixForSelection(_currentScaleLevel + 1, refinedTransitionMatrix, _drillIndices);
 
-            assert(_drillIndices.size() == refinedTransitionMatrix.size());
-            _tsneAnalysis.startComputation(_tsneParameters, refinedTransitionMatrix, _drillIndices.size());
+            if (_drillIndices.size() != refinedTransitionMatrix.size())
+                return;
+
+            initUpdateEmbedding();
+            _tsneAnalysis.startComputation(_tsneParameters, refinedTransitionMatrix, static_cast<uint32_t>(_drillIndices.size()));
         });
 
         connect(&_computationAction.getContinueComputationAction(), &TriggerAction::triggered, this, [this, initUpdateEmbedding]() {
@@ -184,10 +189,13 @@ void HsneScaleAction::initLayoutAndConnection()
     _eventListener.addSupportedEventType(static_cast<std::uint32_t>(EventType::DatasetDataSelectionChanged));
     _eventListener.addSupportedEventType(static_cast<std::uint32_t>(EventType::DatasetAboutToBeRemoved));
     _eventListener.registerDataEventByType(PointType, [this, updateReadOnly](DatasetEvent* dataEvent) {
-        const auto& dataset     = dataEvent->getDataset();
+        auto dataset = dataEvent->getDataset();
         const auto& datasetID   = dataset->getId();
 
-        if (dataEvent->getType() == EventType::DatasetDataSelectionChanged && datasetID == _embedding->getId())
+        if (dataEvent->getType() == EventType::DatasetAboutToBeRemoved)
+            _tsneAnalysis.releaseTask(&dataset->getTask());
+
+        if (dataEvent->getType() == EventType::DatasetDataSelectionChanged && _embedding.isValid() && datasetID == _embedding->getId())
             updateReadOnly();
 
         // Remove invisible selection helper dataset when scale dataset is removed
@@ -196,7 +204,7 @@ void HsneScaleAction::initLayoutAndConnection()
             const auto& selectionHelperID = dataset->getProperty("selectionHelperID").toString();
 
             // Check if the removed dataset was a selection helper created by this scale
-            auto wasCreatedByScale = [&selectionHelperID](Dataset<DatasetImpl> s) { return s->getId() == selectionHelperID; };
+            auto wasCreatedByScale = [&selectionHelperID](Dataset<DatasetImpl> s) { return s.isValid() && s->getId() == selectionHelperID; };
             if (auto it = std::find_if(_selectionHelpers.begin(), _selectionHelpers.end(), wasCreatedByScale); it != _selectionHelpers.end())
             {
                 if ((*it).isValid())
@@ -250,7 +258,13 @@ void HsneScaleAction::refine()
 
     // Transform local indices to scale relative indices
     std::vector<unsigned int> selectedLandmarks; // Selected indices relative to scale
-    for (int i = 0; i < selectedLocalIndices.size(); i++)
+    if ((!_isTopScale && selectedLocalIndices.size() > _drillIndices.size()) ||
+        selectedLocalIndices.size() > std::numeric_limits<uint32_t>::max())
+    {
+        _initializationTask.setAborted();
+        return;
+    }
+    for (uint32_t i = 0; i < selectedLocalIndices.size(); ++i)
     {
         if (selectedLocalIndices[i])
         {
@@ -258,13 +272,18 @@ void HsneScaleAction::refine()
         }
     }
     
+    if (selectedLandmarks.empty())
+    {
+        _initializationTask.setAborted();
+        return;
+    }
+
     // Find the points in the previous level corresponding to selected landmarks
     std::map<uint32_t, float> neighbors;
     _hsneHierarchy.getInfluencedLandmarksInPreviousScale(_currentScaleLevel, selectedLandmarks, neighbors);
 
     // Threshold neighbours with enough influence, these represent the indices of the refined points relative to their HSNE scale
     std::vector<uint32_t> refinedLandmarks; // Scale-relative indices
-    refinedLandmarks.clear();
     for (const auto& n : neighbors) {
         if (n.second > 0.5) //QUICKPAPER
         {
@@ -272,7 +291,12 @@ void HsneScaleAction::refine()
         }
     }
 
-    const size_t numRefinedLandmarks = refinedLandmarks.size();
+    if (refinedLandmarks.empty() || refinedLandmarks.size() > std::numeric_limits<uint32_t>::max())
+    {
+        _initializationTask.setAborted();
+        return;
+    }
+    const auto numRefinedLandmarks = static_cast<uint32_t>(refinedLandmarks.size());
 
     std::cout << "#selected landmarks: " << selectedLandmarks.size() << std::endl;
     std::cout << "#landmarks at refined scale: " << neighbors.size() << std::endl;
@@ -287,6 +311,12 @@ void HsneScaleAction::refine()
     HsneMatrix refinedTransitionMatrix;
     _hsneHierarchy.getTransitionMatrixForSelection(_currentScaleLevel, refinedTransitionMatrix, refinedLandmarks);
 
+    if (refinedTransitionMatrix.size() != numRefinedLandmarks)
+    {
+        _initializationTask.setAborted();
+        return;
+    }
+
     // Create a new data set for the embedding
     {
         auto selection = _input->getSelection<Points>();
@@ -297,14 +327,14 @@ void HsneScaleAction::refine()
 
         if (_input->isFull())
         {
-            for (int i = 0; i < numRefinedLandmarks; i++)
+            for (uint32_t i = 0; i < numRefinedLandmarks; ++i)
                 selection->indices.push_back(refinedScale._landmark_to_original_data_idx[refinedLandmarks[i]]);
         }
         else
         {
             std::vector<unsigned int> globalIndices;
             _input->getGlobalIndices(globalIndices);
-            for (int i = 0; i < numRefinedLandmarks; i++)
+            for (uint32_t i = 0; i < numRefinedLandmarks; ++i)
                 selection->indices.push_back(globalIndices[refinedScale._landmark_to_original_data_idx[refinedLandmarks[i]]]);
         }
 
@@ -320,8 +350,6 @@ void HsneScaleAction::refine()
         auto& refineEmbedding = _refineEmbeddings.back();
         refineEmbedding->setProperty("selectionHelperID", hsneScaleSubset->getId());
         refineEmbedding->setProperty("HSNE_tag", DATA_TAG);
-
-        //qDebug() << "refineEmbedding " << refineEmbedding->getId() << " with hsneScaleSubset " << hsneScaleSubset->getId();
 
         refineEmbedding->setData(nullptr, numRefinedLandmarks, 2);
 
@@ -391,9 +419,13 @@ void HsneScaleAction::refine()
     }
 
     // Update embedding points when the TSNE analysis produces new data
-    connect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, [this, refinedScaleLevel](const TsneData& tsneData) {
+    disconnect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, nullptr);
+    connect(&_tsneAnalysis, &TsneAnalysis::embeddingUpdate, this, [this](const TsneData& tsneData) {
 
         auto& refineEmbedding = _refineEmbeddings.back();
+
+        if (!refineEmbedding.isValid())
+            return;
 
         // Update the refine embedding with new data
         refineEmbedding->setData(tsneData.getData(), 2);
@@ -437,7 +469,11 @@ void HsneScaleAction::fromVariantMap(const QVariantMap& variantMap)
     {
         const auto drillIndices = variantMap["drillIndices"].toMap();
         std::vector<uint32_t> drillIndicesVec;
-        drillIndicesVec.resize(static_cast<size_t>(variantMap["drillIndicesSize"].toInt()));
+        bool validSize = false;
+        const auto count = variantMap.value("drillIndicesSize", 0).toULongLong(&validSize);
+        if (!validSize || count > std::numeric_limits<uint32_t>::max() || count > drillIndicesVec.max_size())
+            throw std::runtime_error("Invalid HSNE drill index count");
+        drillIndicesVec.resize(static_cast<size_t>(count));
 
         if (!drillIndicesVec.empty())
 			populateBytesFromBlobMap(drillIndices, (char*)drillIndicesVec.data(), drillIndicesVec.size() * sizeof(uint32_t));

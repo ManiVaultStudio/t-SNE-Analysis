@@ -104,13 +104,24 @@ HsneAnalysisPlugin::HsneAnalysisPlugin(const PluginFactory* factory) :
     _selectionHelperData(nullptr)
 {
     setObjectName("HSNE");
+    connect(&_hierarchyThread, &QThread::finished, _hierarchy.get(), [this]() {
+        // Shutdown can precede delivery of the queued initialization request.
+        if (_hierarchy->thread() == QThread::currentThread())
+            _hierarchy->moveToThread(thread());
+    }, Qt::DirectConnection);
 }
 
 HsneAnalysisPlugin::~HsneAnalysisPlugin()
 {
-    _hierarchyThread.quit();           // Signal the thread to quit gracefully
-    if (!_hierarchyThread.wait(500))   // Wait for the thread to actually finish
-        _hierarchyThread.terminate();  // Terminate thread after 0.5 seconds
+    _hierarchyThread.requestInterruption();
+    _hierarchyThread.quit();
+    _hierarchyThread.wait();
+
+    // The dataset can outlive its analysis when the plugin manager resets first.
+    for (auto& output : getOutputDatasets()) {
+        if (output.isValid() && output->getAnalysis() == this)
+            output->setAnalysis(nullptr);
+    }
 }
 
 void HsneAnalysisPlugin::init()
@@ -219,7 +230,10 @@ void HsneAnalysisPlugin::init()
     connect(this, &HsneAnalysisPlugin::startHierarchyWorker, _hierarchy.get(), &HsneHierarchy::initialize);
 
     connect(_hierarchy.get(), &HsneHierarchy::finished, this, [this]() {
-        
+        const auto output = getOutputDataset<Points>();
+        if (!output.isValid() || output->isAboutToBeRemoved())
+            return;
+
         _hsneSettingsAction->getGeneralHsneSettingsAction().setReadOnly(false);
         _hsneSettingsAction->getHierarchyConstructionSettingsAction().setReadOnly(false);
         _hsneSettingsAction->getTopLevelScaleAction().setReadOnly(false);
@@ -298,11 +312,19 @@ void HsneAnalysisPlugin::init()
     _eventListener.addSupportedEventType(static_cast<std::uint32_t>(EventType::DatasetAboutToBeRemoved));
     _eventListener.registerDataEventByType(PointType, [this](DatasetEvent* dataEvent) {
         const auto& datasetID       = dataEvent->getDataset()->getId();
-        const auto& outputDatasetID = getOutputDataset<Points>()->getId();
+        auto output = getOutputDataset<Points>();
+        if (!output.isValid())
+            return;
+        const auto& outputDatasetID = output->getId();
 
         // If the removed dataset is the output data (top level embedding), remove the accompanying _selectionHelperData
         if (outputDatasetID == datasetID)
         {
+            _tsneAnalysis.releaseTask(&output->getTask());
+            _hierarchyThread.requestInterruption();
+            _hierarchyThread.quit();
+            _hierarchyThread.wait();
+
             if (!_selectionHelperData.isValid())
                 return;
 

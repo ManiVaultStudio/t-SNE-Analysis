@@ -11,6 +11,7 @@
 
 #include "hdi/utils/cout_log.h"
 
+#include <QThread>
 #include <fstream>
 #include <algorithm>
 #include <cstdint>
@@ -60,6 +61,7 @@ namespace
  */
 void InfluenceHierarchy::initialize(HsneHierarchy& hierarchy)
 {
+    _influenceMap.clear();
     _influenceMap.resize(hierarchy.getNumScales());
 
     // For every scale except the bottom scale resize the landmark map to the number of landmarks
@@ -101,7 +103,7 @@ void InfluenceHierarchy::initialize(HsneHierarchy& hierarchy)
             if (redo > 0)
             {
                 //if(thresh < 0.0005) std::cout << "Couldn't find landmark for point " << i << " at scale " << redo << " num possible landmarks " << influence[redo].size() << "\nSetting new threshold to " << thresh * 0.1 << std::endl;
-                thresh *= 0.1;
+                thresh *= 0.1f;
                 hierarchy.getInfluenceOnDataPoint(i, influence, thresh, false);
             }
         }
@@ -223,6 +225,8 @@ void HsneHierarchy::initialize()
             throw std::invalid_argument("HSNE PCA dimensions must be at least 2");
 
         const auto abortRequested = [this]() {
+            if (QThread::currentThread()->isInterruptionRequested())
+                return true;
             return _parentTask && (_parentTask->isAboutToBeAborted() || _parentTask->isAborting() || _parentTask->isAborted());
         };
         if (abortRequested())
@@ -321,7 +325,8 @@ void HsneHierarchy::initialize()
     catch (const std::exception& error)
     {
         _isInit = false;
-        qWarning() << "HSNE initialization failed:" << error.what();
+        if (!QThread::currentThread()->isInterruptionRequested())
+            qWarning() << "HSNE initialization failed:" << error.what();
         if (_parentTask)
         {
             _parentTask->setProgressDescription(QString::fromUtf8(error.what()));
@@ -329,8 +334,8 @@ void HsneHierarchy::initialize()
         }
     }
 
-    emit finished();
     this->moveToThread(QCoreApplication::instance()->thread());
+    emit finished();
 }
 
 
@@ -495,14 +500,13 @@ bool HsneHierarchy::loadCacheHsneHierarchy(std::string fileName, hdi::utils::Cou
     std::cout << "Loading " + fileName << std::endl;
     // TODO: check if hsne matches data
 
-    if (_hsne) {
-        _hsne.reset(new Hsne());
-    }
+    auto hierarchy = std::make_unique<Hsne>();
+    hierarchy->setLogger(&log);
+    hdi::dr::IO::loadHSNE(*hierarchy, loadFile, &log);
+    if (!loadFile || hierarchy->hierarchy().empty())
+        return false;
 
-    _hsne->setLogger(&log);
-
-    hdi::dr::IO::loadHSNE(*_hsne, loadFile, &log);
-
+    _hsne = std::move(hierarchy);
     _numScales = static_cast<uint32_t>(_hsne->hierarchy().size());
 
     return true;
@@ -518,33 +522,31 @@ bool HsneHierarchy::loadCacheHsneInfluenceHierarchy(std::string fileName, std::v
 
     std::cout << "Loading " + fileName << std::endl;
 
-    // TODO: check if hsne matches data
-    size_t iSize = 0;
-    loadFile.read((char*)&iSize, sizeof(decltype(iSize)));
+    size_t scales = 0;
+    if (!loadFile.read(reinterpret_cast<char*>(&scales), sizeof(scales)) || scales != _numScales)
+        return false;
 
-    influenceHierarchy.resize(iSize);
-
-    for (size_t i = 0; i < influenceHierarchy.size(); i++)
+    std::vector<LandmarkMap> loaded(scales);
+    const auto points = _hsne->scale(0).size();
+    for (size_t i = 0; i < scales; ++i)
     {
-        size_t jSize = 0;
-        loadFile.read((char*)&jSize, sizeof(decltype(jSize)));
-        influenceHierarchy[i].resize(jSize);
-
-        for (size_t j = 0; j < influenceHierarchy[i].size(); j++)
+        size_t landmarks = 0;
+        const auto expected = i == 0 ? 0 : _hsne->scale(static_cast<uint32_t>(i)).size();
+        if (!loadFile.read(reinterpret_cast<char*>(&landmarks), sizeof(landmarks)) || landmarks != expected)
+            return false;
+        loaded[i].resize(landmarks);
+        for (auto& indices : loaded[i])
         {
-            size_t kSize = 0;
-            loadFile.read((char*)&kSize, sizeof(decltype(kSize)));
-
-            influenceHierarchy[i][j].resize(kSize);
-            if (kSize > 0)
-            {
-                loadFile.read((char*)&influenceHierarchy[i][j].front(), kSize * sizeof(uint32_t));
-            }
+            size_t count = 0;
+            if (!loadFile.read(reinterpret_cast<char*>(&count), sizeof(count)) || count > points)
+                return false;
+            indices.resize(count);
+            if (count && !loadFile.read(reinterpret_cast<char*>(indices.data()), count * sizeof(uint32_t)))
+                return false;
         }
     }
 
-    loadFile.close();
-
+    influenceHierarchy = std::move(loaded);
     return true;
 
 }

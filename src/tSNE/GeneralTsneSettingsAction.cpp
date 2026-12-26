@@ -80,26 +80,6 @@ GeneralTsneSettingsAction::GeneralTsneSettingsAction(TsneSettingsAction& tsneSet
         _tsneSettingsAction.getTsneParameters().setUpdateCore(_computationAction.getUpdateIterationsAction().getValue());
     };
 
-    // currently unused
-    //const auto isResettable = [this]() -> bool {
-    //    if (_knnAlgorithmAction.isResettable())
-    //        return true;
-
-    //    if (_distanceMetricAction.isResettable())
-    //        return true;
-
-    //    if (_computationAction.getNumIterationsAction().isResettable())
-    //        return true;
-
-    //    if (_computationAction.getUpdateIterationsAction().isResettable())
-    //        return true;
-
-    //    if (_perplexityAction.isResettable())
-    //        return true;
-
-    //    return false;
-    //};
-
     const auto updateReadOnly = [this]() -> void {
         const auto enable = !isReadOnly();
 
